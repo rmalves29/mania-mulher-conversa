@@ -1,12 +1,12 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRightLeft, CheckCheck, CheckCircle2, Clock, CreditCard, FileText, Film, Image as ImageIcon, Images, Link2, Mic, Package,
-  Paperclip, Pause, Play, Plus, RefreshCw, Send, Smartphone, Sparkles, Square, Tag, Truck, History,
+  Download, Loader2, Paperclip, Play, Plus, Trash2, RefreshCw, Send, Smartphone, Sparkles, Square, Tag, Truck, History,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
-  agendarMensagem, alternarMarcacao, enviarMensagem, finalizarConversa, mercadoPago, transferirConversa,
+  agendarMensagem, alternarMarcacao, enviarMensagem, enviarMidia, finalizarConversa, linkMidia, mercadoPago, transferirConversa,
   type Atendente, type Marcacao, type Mensagem, type RespostaRapida,
 } from "@/lib/data";
 import { brl, dataCurta, diffMin, hora } from "@/lib/data/tempo";
@@ -36,6 +36,12 @@ export function ChatPanel({ d, user, atendentes, marcacoes, respostas }: {
   const [aba, setAba] = useState<"mensagem" | "nota">("mensagem");
   const [texto, setTexto] = useState("");
   const [gravando, setGravando] = useState(false);
+  const [segundos, setSegundos] = useState(0);
+  const gravadorRef = useRef<MediaRecorder | null>(null);
+  const pedacosRef = useRef<Blob[]>([]);
+  const descartarRef = useRef(false);
+  const arquivoRef = useRef<HTMLInputElement>(null);
+  const [tipoAnexo, setTipoAnexo] = useState<"imagem" | "video" | "documento">("imagem");
   const [dialogo, setDialogo] = useState<null | "transferir" | "finalizar" | "agendar" | "produto" | "mp">(null);
   const fimRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -50,6 +56,59 @@ export function ChatPanel({ d, user, atendentes, marcacoes, respostas }: {
     onSuccess: atualizar,
     onError: (error) => toast.error(error instanceof Error ? error.message : "Não foi possível concluir a ação."),
   });
+  const enviarArquivo = useMutation({
+    mutationFn: (v: { arquivo: Blob; tipo: "audio" | "imagem" | "video" | "documento"; nome?: string }) => enviarMidia(d.conversa.id, user, v.arquivo, v.tipo, v.nome),
+    onSuccess: atualizar,
+    onError: (error) => toast.error(error instanceof Error ? error.message : "Não foi possível enviar o arquivo."),
+  });
+
+  useEffect(() => {
+    if (!gravando) return;
+    const t = setInterval(() => setSegundos((x) => x + 1), 1000);
+    return () => clearInterval(t);
+  }, [gravando]);
+  // Troca de conversa no meio da gravação: descarta
+  useEffect(() => () => { descartarRef.current = true; gravadorRef.current?.state === "recording" && gravadorRef.current.stop(); }, [d.conversa.id]);
+
+  const iniciarGravacao = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      toast.error("Este navegador não grava áudio. Use o Chrome ou o Edge atualizados.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const formato = ["audio/ogg;codecs=opus", "audio/webm;codecs=opus", "audio/mp4"].find((f) => MediaRecorder.isTypeSupported(f));
+      const rec = new MediaRecorder(stream, formato ? { mimeType: formato } : undefined);
+      pedacosRef.current = [];
+      descartarRef.current = false;
+      rec.ondataavailable = (e) => { if (e.data.size) pedacosRef.current.push(e.data); };
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        setGravando(false);
+        if (descartarRef.current || !pedacosRef.current.length) return;
+        const audio = new Blob(pedacosRef.current, { type: rec.mimeType || "audio/webm" });
+        enviarArquivo.mutate({ arquivo: audio, tipo: "audio" });
+      };
+      rec.start();
+      gravadorRef.current = rec;
+      setSegundos(0);
+      setGravando(true);
+    } catch {
+      toast.error("Não consegui acessar o microfone. Libere o microfone para este site no navegador.");
+    }
+  };
+  const pararGravacao = (descartar: boolean) => {
+    descartarRef.current = descartar;
+    gravadorRef.current?.stop();
+  };
+  const escolherArquivo = (tipo: "imagem" | "video" | "documento") => {
+    setTipoAnexo(tipo);
+    if (arquivoRef.current) {
+      arquivoRef.current.accept = tipo === "imagem" ? "image/*" : tipo === "video" ? "video/*" : "*/*";
+      arquivoRef.current.click();
+    }
+  };
+
   const submeter = () => {
     const t = texto.trim();
     if (!t) return;
@@ -142,15 +201,24 @@ export function ChatPanel({ d, user, atendentes, marcacoes, respostas }: {
           <Popover>
             <PopoverTrigger asChild><button className="rounded-full p-2 text-muted-foreground hover:bg-muted" aria-label="Anexar"><Paperclip className="size-5" /></button></PopoverTrigger>
             <PopoverContent side="top" align="start" className="w-44 p-1">
-              {[{ i: ImageIcon, n: "Foto", t: "imagem" as const }, { i: Film, n: "Vídeo", t: "video" as const }, { i: FileText, n: "Documento", t: "documento" as const }].map(({ i: I, n }) => (
-                <button key={n} onClick={() => toast(`O envio de ${n.toLowerCase()} será ativado com a conexão do canal.`)} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-muted"><I className="size-4" />{n}</button>
+              {[{ i: ImageIcon, n: "Foto", t: "imagem" as const }, { i: Film, n: "Vídeo", t: "video" as const }, { i: FileText, n: "Documento", t: "documento" as const }].map(({ i: I, n, t }) => (
+                <button key={n} onClick={() => escolherArquivo(t)} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-muted"><I className="size-4" />{n}</button>
               ))}
             </PopoverContent>
           </Popover>
+          <input ref={arquivoRef} type="file" className="hidden" onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (!f) return;
+            if (f.size > 50 * 1024 * 1024) { toast.error("Arquivo maior que 50 MB."); return; }
+            const tipo = tipoAnexo === "documento" && f.type.startsWith("image/") ? "imagem" : tipoAnexo;
+            enviarArquivo.mutate({ arquivo: f, tipo, nome: f.name });
+          }} />
           <button onClick={() => toast("Galeria de mídias da loja aberta")} className="rounded-full p-2 text-muted-foreground hover:bg-muted" aria-label="Galeria"><Images className="size-5" /></button>
           {gravando ? (
             <div className="flex h-10 flex-1 items-center gap-2 rounded-lg bg-destructive/10 px-3 text-sm text-destructive">
-              <span className="size-2 animate-pulse rounded-full bg-destructive" />Gravando áudio...
+              <span className="size-2 animate-pulse rounded-full bg-destructive" />Gravando áudio... {Math.floor(segundos / 60)}:{String(segundos % 60).padStart(2, "0")}
+              <button onClick={() => pararGravacao(true)} className="ml-auto rounded-full p-1 hover:bg-destructive/10" aria-label="Descartar áudio"><Trash2 className="size-4" /></button>
             </div>
           ) : (
             <input ref={inputRef} value={texto} onChange={(e) => setTexto(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") submeter(); }}
@@ -162,11 +230,9 @@ export function ChatPanel({ d, user, atendentes, marcacoes, respostas }: {
           ) : (
             <>
               <button onClick={() => setDialogo("agendar")} className="rounded-full p-2 text-muted-foreground hover:bg-muted" aria-label="Agendar mensagem"><Clock className="size-5" /></button>
-              <button onClick={() => {
-                if (gravando) { toast("A gravação e o envio de áudio serão ativados com a conexão do canal."); }
-                setGravando(!gravando);
-              }} className={cn("flex size-10 items-center justify-center rounded-full text-primary-foreground", gravando ? "bg-destructive" : "bg-whatsapp")} aria-label={gravando ? "Parar e enviar áudio" : "Gravar áudio"}>
-                {gravando ? <Square className="size-4" /> : <Mic className="size-5" />}
+              <button disabled={enviarArquivo.isPending} onClick={() => (gravando ? pararGravacao(false) : void iniciarGravacao())}
+                className={cn("flex size-10 items-center justify-center rounded-full text-primary-foreground disabled:opacity-60", gravando ? "bg-destructive" : "bg-whatsapp")} aria-label={gravando ? "Parar e enviar áudio" : "Gravar áudio"}>
+                {enviarArquivo.isPending ? <Loader2 className="size-4 animate-spin" /> : gravando ? <Send className="size-4" /> : <Mic className="size-5" />}
               </button>
             </>
           )}
@@ -229,12 +295,8 @@ function Bolha({ m, anterior, atendentes }: { m: Mensagem; anterior: Mensagem[];
       <div className={cn("max-w-[70%] rounded-lg px-3 py-1.5 text-sm shadow-xs", saida ? "rounded-tr-none bg-bubble-out" : "rounded-tl-none bg-bubble-in")}>
         {m.direcao === "ia" && <div className="mb-0.5 flex items-center gap-1 text-[11px] font-semibold text-info"><Sparkles className="size-3" />Resposta automática da IA</div>}
         {saida && autor && m.direcao === "atendente" && <div className="mb-0.5 text-[11px] font-semibold text-primary">{autor.nome}</div>}
-        {m.tipo === "audio" && <Audio />}
-        {m.tipo === "imagem" && <div className="mb-1 flex h-40 w-56 items-center justify-center rounded bg-muted text-muted-foreground"><ImageIcon className="size-8" /></div>}
-        {(m.tipo === "video" || m.tipo === "documento") && (
-          <div className="mb-1 flex items-center gap-2 rounded bg-muted px-3 py-2 text-xs">{m.tipo === "video" ? <Film className="size-4" /> : <FileText className="size-4" />}{m.tipo === "video" ? "video.mp4" : "documento.pdf"}</div>
-        )}
-        {m.texto && m.tipo !== "audio" && <p className="whitespace-pre-wrap break-words">{m.texto}</p>}
+        {m.tipo !== "texto" && <Midia m={m} />}
+        {m.texto && m.tipo !== "audio" && !/^\[(Foto|Vídeo|Documento|Figurinha)\]$/.test(m.texto) && !(m.tipo === "documento" && m.midia_url) && <p className="whitespace-pre-wrap break-words">{m.texto}</p>}
         {m.tipo === "audio" && m.transcricao && (
           <p className="mt-1 border-t border-foreground/10 pt-1 text-xs italic text-foreground/70"><span className="font-semibold not-italic">Transcrição: </span>{m.transcricao}</p>
         )}
@@ -249,18 +311,28 @@ function Bolha({ m, anterior, atendentes }: { m: Mensagem; anterior: Mensagem[];
   );
 }
 
-function Audio() {
-  const [tocando, setTocando] = useState(false);
-  return (
-    <div className="flex w-60 items-center gap-2 py-1">
-      <button onClick={() => setTocando(!tocando)} className="flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground" aria-label={tocando ? "Pausar áudio" : "Tocar áudio"}>
-        {tocando ? <Pause className="size-4" /> : <Play className="size-4" />}
+function Midia({ m }: { m: Mensagem }) {
+  // Mídia já guardada carrega sozinha; mídia antiga (histórico) só baixa do WhatsApp quando a atendente clica.
+  const [pedido, setPedido] = useState(!!m.midia_url);
+  const q = useQuery({ queryKey: ["midia", m.id, m.midia_url], queryFn: () => linkMidia(m), enabled: pedido, staleTime: 50 * 60 * 1000, retry: 1 });
+  const nomes = { audio: "áudio", imagem: "foto", video: "vídeo", documento: "documento" } as const;
+  const Icone = m.tipo === "imagem" ? ImageIcon : m.tipo === "video" ? Film : m.tipo === "audio" ? Play : FileText;
+  if (!q.data) {
+    return (
+      <button onClick={() => (q.isError ? void q.refetch() : setPedido(true))} disabled={q.isFetching}
+        className="mb-1 flex w-60 items-center gap-2 rounded bg-muted px-3 py-2 text-left text-xs hover:bg-muted/70">
+        {q.isFetching ? <Loader2 className="size-4 animate-spin" /> : <Icone className="size-4" />}
+        {q.isFetching ? "Carregando..." : q.isError ? `Não foi possível carregar o ${nomes[m.tipo as keyof typeof nomes] ?? "arquivo"}. Tentar de novo` : `Carregar ${nomes[m.tipo as keyof typeof nomes] ?? "arquivo"}`}
       </button>
-      <div className="flex h-6 flex-1 items-center gap-0.5">
-        {Array.from({ length: 28 }, (_, i) => <span key={i} className={cn("w-1 rounded-full", tocando && i < 10 ? "bg-primary" : "bg-foreground/25")} style={{ height: `${30 + ((i * 37) % 70)}%` }} />)}
-      </div>
-      <span className="text-[11px] text-muted-foreground">0:14</span>
-    </div>
+    );
+  }
+  if (m.tipo === "audio") return <audio controls preload="metadata" src={q.data} className="mb-1 h-10 w-64 max-w-full" />;
+  if (m.tipo === "imagem") return <a href={q.data} target="_blank" rel="noreferrer"><img src={q.data} alt="Foto" className="mb-1 max-h-72 max-w-64 rounded object-cover" /></a>;
+  if (m.tipo === "video") return <video controls preload="metadata" src={q.data} className="mb-1 max-h-72 w-64 max-w-full rounded" />;
+  return (
+    <a href={q.data} target="_blank" rel="noreferrer" className="mb-1 flex w-60 items-center gap-2 rounded bg-muted px-3 py-2 text-xs hover:bg-muted/70">
+      <FileText className="size-4 shrink-0" /><span className="flex-1 truncate">{m.texto && !m.texto.startsWith("[") ? m.texto : "Documento"}</span><Download className="size-4 shrink-0" />
+    </a>
   );
 }
 

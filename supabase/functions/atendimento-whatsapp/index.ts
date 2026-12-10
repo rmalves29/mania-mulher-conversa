@@ -1,8 +1,9 @@
 // Conexões de WhatsApp (UAZ API) do sistema de atendimento.
-// Ações: criar, qrcode, status, importar, desconectar (só admin) e enviar (equipe).
+// Ações: criar, qrcode, status, importar, desconectar (só admin), enviar e midia (equipe).
 // Os tokens das instâncias ficam em atendimento_conexoes_tokens, que só o servidor lê.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import { processarEvento } from "../_shared/whatsapp-processar.ts";
+import { baixarMidia, BUCKET } from "../_shared/whatsapp-midia.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -150,21 +151,49 @@ Deno.serve(async (req) => {
     }
 
     if (acao === "enviar") {
-      // A mensagem já foi gravada pelo sistema; aqui ela sai pelo WhatsApp.
+      // A mensagem já foi gravada pelo sistema; aqui ela sai pelo WhatsApp (texto ou mídia).
       const { data: msg } = await db.from("atendimento_mensagens")
-        .select("id, texto, nota_interna, conversa_id, conversa:atendimento_conversas(atendente_id, conexao_id, contato:atendimento_contatos(telefone), conexao:atendimento_conexoes(canal))")
+        .select("id, tipo, texto, midia_url, nota_interna, conversa_id, conversa:atendimento_conversas(atendente_id, conexao_id, contato:atendimento_contatos(telefone), conexao:atendimento_conexoes(canal))")
         .eq("id", String(body.mensagem_id)).maybeSingle();
-      if (!msg || msg.nota_interna || !msg.texto) return json({ error: "Mensagem não encontrada." }, 404);
+      const midia = msg && msg.tipo !== "texto";
+      if (!msg || msg.nota_interna || (midia ? !msg.midia_url : !msg.texto)) return json({ error: "Mensagem não encontrada." }, 404);
       const conv: any = msg.conversa;
       if (!admin && conv?.atendente_id && conv.atendente_id !== eu.id) return json({ error: "Conversa de outra atendente." }, 403);
       if (conv?.conexao?.canal !== "whatsapp") return json({ error: "Esta conversa não é de WhatsApp." }, 400);
       const fone = String(conv?.contato?.telefone || "").replace(/\D/g, "");
       if (!fone) return json({ error: "Cliente sem telefone." }, 400);
       const token = await tokenDa(conv.conexao_id);
-      const enviada = await uaz("/send/text", { token, body: { number: fone, text: msg.texto } });
+      let enviada: any;
+      if (midia) {
+        const { data: link, error: eLink } = await db.storage.from(BUCKET).createSignedUrl(String(msg.midia_url), 3600);
+        if (eLink || !link?.signedUrl) throw new Error("Não foi possível preparar o arquivo para envio.");
+        const tipoUaz = { audio: "ptt", imagem: "image", video: "video", documento: "document" }[msg.tipo as string] || "document";
+        const rotulo = /^\[(Áudio|Foto|Vídeo|Documento)\]$/.test(String(msg.texto || ""));
+        const legenda = msg.tipo === "audio" || rotulo ? undefined : msg.texto || undefined;
+        enviada = await uaz("/send/media", { token, body: {
+          number: fone, type: tipoUaz, file: link.signedUrl,
+          ...(msg.tipo === "documento" ? { docName: msg.texto || "documento" } : legenda ? { text: legenda } : {}),
+        } });
+      } else {
+        enviada = await uaz("/send/text", { token, body: { number: fone, text: msg.texto } });
+      }
       const idExterno = enviada?.messageid || enviada?.id || enviada?.key?.id || null;
       if (idExterno) await db.from("atendimento_mensagens").update({ id_externo: String(idExterno) }).eq("id", msg.id);
       return json({ ok: true, id_externo: idExterno });
+    }
+
+    if (acao === "midia") {
+      // Mídia que ainda não foi baixada (ex.: histórico importado): baixa agora e devolve um link para tocar/ver.
+      const { data: msg } = await db.from("atendimento_mensagens")
+        .select("id, id_externo, tipo, midia_url, conversa_id, conversa:atendimento_conversas(atendente_id)")
+        .eq("id", String(body.mensagem_id)).maybeSingle();
+      if (!msg) return json({ error: "Mensagem não encontrada." }, 404);
+      const dono = (msg.conversa as any)?.atendente_id;
+      if (!admin && dono && dono !== eu.id) return json({ error: "Conversa de outra atendente." }, 403);
+      const caminho = msg.midia_url || await baixarMidia(db, msg);
+      if (!caminho) return json({ error: "Esta mensagem não tem mídia." }, 404);
+      const { data: link } = await db.storage.from(BUCKET).createSignedUrl(caminho, 3600);
+      return json({ ok: true, caminho, url: link?.signedUrl || null });
     }
 
     return json({ error: "Ação desconhecida." }, 400);

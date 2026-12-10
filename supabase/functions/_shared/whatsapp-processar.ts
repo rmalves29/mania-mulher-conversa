@@ -1,6 +1,7 @@
 // Processa um evento da UAZ API (mensagem ou conexão) e grava no atendimento.
 // Usado pelo webhook (eventos ao vivo) e pela importação de histórico, sem uma função chamar a outra.
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
+import { baixarMidia } from "./whatsapp-midia.ts";
 
 const ok = (body: unknown = { ok: true }) => body;
 
@@ -111,12 +112,17 @@ export async function processarEvento(db: SupabaseClient, p: any, conexaoId: str
       const { data: ja } = await db.from("atendimento_mensagens").select("id").eq("conversa_id", conversa.id).eq("id_externo", idExterno).maybeSingle();
       if (ja) return ok({ duplicada: true });
     }
-    const { error: eMsg } = await db.from("atendimento_mensagens").insert({
+    const { data: gravada, error: eMsg } = await db.from("atendimento_mensagens").insert({
       conversa_id: conversa.id, id_externo: idExterno || null,
       direcao: deMim ? "atendente" : "cliente", autor_id: deMim ? conversa.atendente_id : null,
       origem: deMim ? "celular" : "sistema", tipo: tm.tipo, texto: conteudo, enviada_em: quando,
-    });
+    }).select("id, id_externo, tipo, conversa_id").maybeSingle();
     if (eMsg && !String(eMsg.message).includes("duplicate")) throw eMsg;
+
+    // Mídia ao vivo: baixa na hora (o histórico baixa quando a atendente abre a mídia)
+    if (gravada && tm.tipo !== "texto" && !p?.historico) {
+      try { await baixarMidia(db, gravada); } catch (e) { console.error("[midia]", idExterno, e instanceof Error ? e.message : e); }
+    }
 
     // Histórico importado: só atualiza a última mensagem, sem abrir atendimentos antigos
     if (p?.historico) {

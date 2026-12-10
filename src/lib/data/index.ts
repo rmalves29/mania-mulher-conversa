@@ -196,7 +196,7 @@ async function atendimentoAberto(conversaId: string, autorId: string) {
 }
 
 // Conexões de WhatsApp pela UAZ API (função atendimento-whatsapp no Supabase).
-export async function whatsapp<T = Record<string, unknown>>(acao: "criar" | "qrcode" | "status" | "desconectar" | "enviar" | "importar", params: Record<string, unknown> = {}): Promise<T> {
+export async function whatsapp<T = Record<string, unknown>>(acao: "criar" | "qrcode" | "status" | "desconectar" | "enviar" | "importar" | "midia", params: Record<string, unknown> = {}): Promise<T> {
   return chamarFuncao<T>("atendimento-whatsapp", { acao, ...params });
 }
 
@@ -220,17 +220,59 @@ export async function enviarMensagem(conversaId: string, autor: Atendente, texto
     }
     // TODO: envio pelo Instagram entra com a integração da Meta.
   }
-  if (!nota) {
-    const atual = await uma(supabase.from("atendimento_conversas").select("status, atendente_id").eq("id", conversaId).single());
-    const { error } = await supabase.from("atendimento_conversas").update({
-      ultima_mensagem_em: enviadaEm, ultima_mensagem_direcao: "atendente", aguardando_resposta_desde: null,
-      status: atual?.status === "novo" ? "em_atendimento" : atual?.status ?? "em_atendimento",
-      atendente_id: atual?.atendente_id ?? autor.id,
-    }).eq("id", conversaId);
-    erro(error);
-    await atendimentoAberto(conversaId, autor.id);
-  }
+  if (!nota) await aposEnviar(conversaId, autor, enviadaEm);
   return mapMensagem(nova);
+}
+
+async function aposEnviar(conversaId: string, autor: Atendente, enviadaEm: string) {
+  const atual = await uma(supabase.from("atendimento_conversas").select("status, atendente_id").eq("id", conversaId).single());
+  const { error } = await supabase.from("atendimento_conversas").update({
+    ultima_mensagem_em: enviadaEm, ultima_mensagem_direcao: "atendente", aguardando_resposta_desde: null,
+    status: atual?.status === "novo" ? "em_atendimento" : atual?.status ?? "em_atendimento",
+    atendente_id: atual?.atendente_id ?? autor.id,
+  }).eq("id", conversaId);
+  erro(error);
+  await atendimentoAberto(conversaId, autor.id);
+}
+
+export const BUCKET_MIDIAS = "atendimento-midias";
+const ROTULO_MIDIA: Record<string, string> = { audio: "[Áudio]", imagem: "[Foto]", video: "[Vídeo]", documento: "[Documento]" };
+
+/** Envia áudio gravado ou arquivo anexado: guarda no armazenamento privado, grava a mensagem e manda pelo WhatsApp. */
+export async function enviarMidia(conversaId: string, autor: Atendente, arquivo: Blob, tipo: Exclude<Mensagem["tipo"], "texto">, nome?: string) {
+  const mime = arquivo.type || "application/octet-stream";
+  const ext = (nome?.split(".").pop() || (mime.split(";")[0] ?? "").split("/")[1] || "bin").replace(/[^a-z0-9]/gi, "").slice(0, 5).toLowerCase();
+  const caminho = `${conversaId}/${crypto.randomUUID()}.${ext}`;
+  const { error: eUp } = await supabase.storage.from(BUCKET_MIDIAS).upload(caminho, arquivo, { contentType: mime.split(";")[0] ?? mime });
+  if (eUp) throw new Error(`Não foi possível subir o arquivo: ${eUp.message}`);
+  const enviadaEm = new Date().toISOString();
+  const nova = await uma(supabase.from("atendimento_mensagens").insert({
+    conversa_id: conversaId, direcao: "atendente", autor_id: autor.id, origem: "sistema", tipo,
+    texto: tipo === "documento" && nome ? nome : ROTULO_MIDIA[tipo] ?? null, midia_url: caminho, nota_interna: false, enviada_em: enviadaEm,
+  }).select("*").single());
+  if (!nova) throw new Error("Não foi possível gravar a mensagem.");
+  const conv = await uma(supabase.from("atendimento_conversas").select("conexao:atendimento_conexoes(canal)").eq("id", conversaId).single());
+  if ((conv as { conexao: { canal: string } | null } | null)?.conexao?.canal === "whatsapp") {
+    try {
+      await whatsapp("enviar", { mensagem_id: nova.id });
+    } catch (e) {
+      throw new Error(`O arquivo ficou salvo, mas não saiu pelo WhatsApp: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  await aposEnviar(conversaId, autor, enviadaEm);
+  return mapMensagem(nova);
+}
+
+/** Link temporário para tocar/ver a mídia. Se ainda não foi baixada do WhatsApp, baixa agora. */
+export async function linkMidia(m: Pick<Mensagem, "id" | "midia_url">): Promise<string> {
+  if (m.midia_url?.startsWith("http")) return m.midia_url;
+  if (m.midia_url) {
+    const { data, error } = await supabase.storage.from(BUCKET_MIDIAS).createSignedUrl(m.midia_url, 3600);
+    if (!error && data?.signedUrl) return data.signedUrl;
+  }
+  const r = await whatsapp<{ url: string | null }>("midia", { mensagem_id: m.id });
+  if (!r.url) throw new Error("Mídia indisponível.");
+  return r.url;
 }
 
 async function marcar(atendimentoId: string, nome: string) {
