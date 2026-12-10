@@ -69,11 +69,29 @@ async function lerToken(conexaoId: string) {
 
 function tipoDoAnexo(t: string) {
   const x = String(t || "").toLowerCase();
-  if (x.includes("image") || x === "story_mention" || x === "ig_reel" || x === "share") return { tipo: "imagem", rotulo: "[Foto]" };
+  if (x.includes("image") || x === "story_mention" || x === "sticker") return { tipo: "imagem", rotulo: "[Foto]" };
   if (x.includes("audio")) return { tipo: "audio", rotulo: "[Áudio]" };
-  if (x.includes("video") || x === "reel") return { tipo: "video", rotulo: "[Vídeo]" };
-  if (x.includes("file")) return { tipo: "documento", rotulo: "[Documento]" };
-  return { tipo: "imagem", rotulo: "[Anexo]" };
+  if (x.includes("video") || x === "reel" || x === "ig_reel") return { tipo: "video", rotulo: "[Vídeo]" };
+  if (x.includes("pdf") || x.includes("application/") || x === "file") return { tipo: "documento", rotulo: "[Documento]" };
+  return { tipo: "texto", rotulo: "[Anexo]" };
+}
+
+// Anexo vindo da API de conversas (importação): image_data, video_data, audio pelo mime_type, arquivo.
+function anexoDaApi(a: any) {
+  const mime = String(a?.mime_type || "").toLowerCase();
+  const url = a?.image_data?.url || a?.video_data?.url || a?.file_url || a?.url || a?.payload?.url;
+  const type = a?.image_data ? "image" : a?.video_data ? (mime.startsWith("audio") ? "audio" : "video") : mime || (url ? "file" : "desconhecido");
+  return { type, payload: { url } };
+}
+
+// Texto de mensagens sem texto: post/reels compartilhado, resposta ou menção a story.
+function textoEspecial(m: any): string | null {
+  const share = m?.shares?.data?.[0];
+  if (share) return `[Publicação compartilhada]${share.link ? " " + share.link : ""}${share.name ? " – " + share.name : ""}`;
+  if (m?.story?.reply_to) return `[Respondeu ao seu story]${m.story.reply_to.link ? " " + m.story.reply_to.link : ""}`;
+  if (m?.story?.mention) return `[Mencionou você no story]${m.story.mention.link ? " " + m.story.mention.link : ""}`;
+  if (m?.is_unsupported) return "[Mensagem não suportada pela API do Instagram]";
+  return null;
 }
 
 async function guardarMidia(url: string, conversaId: string, mensagemId: string) {
@@ -106,7 +124,8 @@ async function gravar(conexao: { id: string; atendente_fixo_id: string | null },
   // Contato pelo ID do Instagram
   let { data: contato } = await db.from("atendimento_contatos").select("*").eq("instagram_id", m.igsid).limit(1).maybeSingle();
   if (!contato) {
-    const p = m.usuario ? { nome: m.nome || m.usuario, usuario: m.usuario, foto: null } : await perfil(m.igsid, token);
+    const pf = await perfil(m.igsid, token);
+    const p = { nome: pf.nome || m.nome || m.usuario, usuario: pf.usuario || m.usuario, foto: pf.foto };
     const { data: novo, error } = await db.from("atendimento_contatos").insert({
       instagram_id: m.igsid, instagram_usuario: p.usuario ? `@${String(p.usuario).replace(/^@/, "")}` : null,
       nome: p.nome || (p.usuario ? `@${p.usuario}` : "Cliente do Instagram"), foto_url: p.foto, foto_atualizada_em: p.foto ? new Date().toISOString() : null,
@@ -128,11 +147,19 @@ async function gravar(conexao: { id: string; atendente_fixo_id: string | null },
   }
 
   // Sem duplicar (o eco da mensagem que o próprio sistema enviou também chega aqui)
-  const { data: ja } = await db.from("atendimento_mensagens").select("id").eq("conversa_id", conversa.id).eq("id_externo", m.mid).maybeSingle();
-  if (ja) return { duplicada: true };
-
   const anexo = m.anexos?.[0];
   const ta = anexo ? tipoDoAnexo(anexo.type) : { tipo: "texto", rotulo: "" };
+  const { data: ja } = await db.from("atendimento_mensagens").select("id, texto, tipo, midia_url").eq("conversa_id", conversa.id).eq("id_externo", m.mid).maybeSingle();
+  if (ja) {
+    // Importação de novo: conserta o que antes ficou como "[Mensagem]" ou mídia sem arquivo.
+    const generico = ["[Mensagem]", "[Documento]", "[Anexo]", "[Foto]", "[Vídeo]", "[Áudio]"].includes(String(ja.texto));
+    if (generico && (m.texto || anexo)) {
+      const patch: Record<string, unknown> = { tipo: ta.tipo, texto: m.texto || ta.rotulo || ja.texto };
+      if (!ja.midia_url && anexo?.payload?.url) patch.midia_url = await guardarMidia(anexo.payload.url, conversa.id, ja.id);
+      await db.from("atendimento_mensagens").update(patch).eq("id", ja.id);
+    }
+    return { duplicada: true };
+  }
   const { data: gravada, error: eMsg } = await db.from("atendimento_mensagens").insert({
     conversa_id: conversa.id, id_externo: m.mid, direcao: m.deMim ? "atendente" : "cliente", autor_id: m.deMim ? conversa.atendente_id : null,
     origem: m.deMim ? "celular" : "sistema", tipo: ta.tipo, texto: m.texto || ta.rotulo || "[Mensagem]", enviada_em: m.quando,
@@ -153,6 +180,11 @@ async function gravar(conexao: { id: string; atendente_fixo_id: string | null },
         aguardando_resposta_desde: esperando ? m.quando : null,
         status: esperando ? "novo" : m.deMim && recente ? "aguardando_cliente" : "finalizado",
       }).eq("id", conversa.id);
+      if (esperando) {
+        const { data: aberto } = await db.from("atendimento_atendimentos").select("id").eq("conversa_id", conversa.id).is("finalizado_em", null).limit(1).maybeSingle();
+        if (!aberto) await db.from("atendimento_atendimentos").insert({ conversa_id: conversa.id, atendente_id: conversa.atendente_id, iniciado_em: m.quando });
+      }
+      conversa.ultima_mensagem_em = m.quando;
     }
     return { ok: true };
   }
@@ -246,7 +278,9 @@ async function webhook(req: Request) {
       const igsid = String(deMim ? ev?.recipient?.id : ev?.sender?.id);
       try {
         await gravar(conexao, token, {
-          igsid, mid: String(msg.mid), texto: msg.text || null, anexos: msg.attachments || [],
+          igsid, mid: String(msg.mid), anexos: (msg.attachments || []).filter((a: any) => a?.type !== "share"),
+          texto: msg.text || (msg.attachments?.[0]?.type === "share" ? `[Publicação compartilhada] ${msg.attachments[0].payload?.url || ""}`.trim()
+            : msg.reply_to?.story ? `[Respondeu ao seu story] ${msg.reply_to.story.url || ""}`.trim() : null),
           quando: new Date(Number(ev.timestamp) || Date.now()).toISOString(), deMim, historico: false,
         });
         gravadas++;
@@ -293,25 +327,32 @@ Deno.serve(async (req) => {
       const conexaoId = String(body.conexao_id);
       const { data: conexao } = await db.from("atendimento_conexoes").select("id, atendente_fixo_id, identificador").eq("id", conexaoId).single();
       const token = await lerToken(conexaoId);
-      const pagina = body.proxima ? String(body.proxima) : `/me/conversations?platform=instagram&fields=id,updated_time,participants&limit=10`;
+      const pagina = body.proxima ? String(body.proxima) : `/me/conversations?platform=instagram&fields=id,updated_time,participants&limit=5`;
       const r = await graph(pagina, token);
       let conversas = 0, mensagens = 0;
       for (const c of r?.data || []) {
         const cliente = (c.participants?.data || []).find((x: any) => String(x.id) !== String(conexao!.identificador)) || {};
         if (!cliente.id) continue;
-        let det: any;
-        try { det = await graph(`/${c.id}?fields=messages.limit(50){id,created_time,from,to,message,attachments}`, token); } catch { continue; }
-        const lista = (det?.messages?.data || []).slice().reverse();
+        // Mensagens da mais nova para a mais antiga, paginando até 6 meses atrás.
+        const limite = Date.now() - 180 * 864e5;
+        const todas: any[] = [];
+        let url: string | null = `/${c.id}/messages?fields=id,created_time,from,to,message,is_unsupported,attachments{mime_type,name,image_data,video_data,file_url},shares{link,name},story&limit=50`;
+        try {
+          while (url && todas.length < 1000) {
+            const pg: any = await graph(url, token);
+            todas.push(...(pg?.data || []));
+            const maisVelha = pg?.data?.[pg.data.length - 1]?.created_time;
+            url = pg?.paging?.next && maisVelha && new Date(maisVelha).getTime() > limite ? pg.paging.next : null;
+          }
+        } catch (e) { console.error("[instagram] mensagens da conversa", c.id, e instanceof Error ? e.message : e); }
+        const lista = todas.filter((m) => new Date(m.created_time).getTime() >= limite).reverse();
         for (const m of lista) {
           const deMim = String(m?.from?.id) === String(conexao!.identificador);
-          const anexos = (m?.attachments?.data || []).map((a: any) => ({
-            type: a.mime_type || (a.image_data ? "image" : a.video_data ? "video" : "file"),
-            payload: { url: a.image_data?.url || a.video_data?.url || a.file_url || a.url },
-          }));
+          const anexos = (m?.attachments?.data || []).map(anexoDaApi);
           try {
             await gravar(conexao!, token, {
               igsid: String(cliente.id), usuario: cliente.username || null, nome: cliente.username || null,
-              mid: String(m.id), texto: m.message || null, anexos, quando: new Date(m.created_time).toISOString(), deMim, historico: true,
+              mid: String(m.id), texto: m.message || textoEspecial(m), anexos, quando: new Date(m.created_time).toISOString(), deMim, historico: true,
             });
             mensagens++;
           } catch (e) { console.error("[instagram] importar msg", e instanceof Error ? e.message : e); }
