@@ -12,10 +12,11 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { RequireAuth } from "@/lib/auth";
+import { RequireAuth, useAuth } from "@/lib/auth";
 import {
-  atualizarConhecimento, excluirRespostaRapida, getAdmin, listRespostasRapidas, salvarRespostaRapida, transferirEmMassa,
-  type PesquisaPergunta, type RespostaRapida,
+  adicionarEtapaFluxo, adicionarFeriado, adicionarPerguntaPesquisa, atualizarConhecimento, criarFluxo, criarPesquisa,
+  excluirRespostaRapida, getAdmin, listRespostasRapidas, removerFeriado, salvarConfig, salvarFluxoAtivo,
+  salvarHorarioComercial, salvarPesquisa, salvarRespostaRapida, transferirEmMassa, type RespostaRapida,
 } from "@/lib/data";
 import { cn } from "@/lib/utils";
 
@@ -35,9 +36,10 @@ export const Route = createFileRoute("/admin")({
 
 const DIAS = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
 
+// TODO: conectar o Instagram pelo OAuth do Facebook; o botão atual é demonstrativo.
 function Admin() {
-  const { data } = useQuery({ queryKey: ["admin"], queryFn: getAdmin });
-  if (!data) return <div className="min-h-screen bg-background"><AppHeader /></div>;
+  const { data, isLoading, error } = useQuery({ queryKey: ["admin"], queryFn: getAdmin });
+  if (!data) return <div className="min-h-screen bg-background"><AppHeader /><main className="p-6">{error ? <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">{error.message}</p> : <p className="text-sm text-muted-foreground">{isLoading ? "Carregando configurações..." : "Nenhuma configuração encontrada."}</p>}</main></div>;
   return (
     <div className="min-h-screen bg-background">
       <AppHeader />
@@ -46,15 +48,16 @@ function Admin() {
         <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
           <Conexoes d={data} />
           <Bloco icon={Instagram} titulo="Instagram">
+            {!data.conexoes.some((c) => c.canal === "instagram") && <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">Instagram não conectado.</p>}
             {data.conexoes.filter((c) => c.canal === "instagram").map((c) => (
               <div key={c.id} className="flex items-center gap-2 rounded-lg border p-2.5 text-sm"><CanalSelo canal="instagram" />{c.identificador}<Status ok={c.status === "conectado"} /></div>
             ))}
             <Button variant="outline" className="mt-3 w-full" onClick={() => toast("Você será levado ao Facebook para autorizar o Instagram")}><Instagram />Conectar Instagram</Button>
           </Bloco>
           <Bloco icon={Link2} titulo="Integrações">
-            {[["Shopify", "maniademulher.myshopify.com", true], ["CRM Mania de Mulher", "Sincronizado há 5 min", true]].map(([n, s, ok]) => (
+            {[["Shopify", "Integração pendente"], ["CRM Mania de Mulher", "Integração pendente"]].map(([n, s]) => (
               <div key={String(n)} className="mb-2 flex items-center justify-between rounded-lg border p-2.5 text-sm">
-                <div><div className="font-medium">{n}</div><div className="text-xs text-muted-foreground">{s}</div></div><Status ok={!!ok} />
+                <div><div className="font-medium">{n}</div><div className="text-xs text-muted-foreground">{s}</div></div><span className="text-xs text-muted-foreground">Demonstração</span>
               </div>
             ))}
           </Bloco>
@@ -64,19 +67,9 @@ function Admin() {
           <RespostasRapidas />
           <IA d={data} />
           <Fluxos d={data} />
-          <Bloco icon={CalendarClock} titulo="Aguardando cliente">
-            <Linha rotulo="Enviar lembrete após"><Input className="w-20" defaultValue={data.config.aguardandoCliente.lembreteDias} /> dias</Linha>
-            <textarea defaultValue={data.config.aguardandoCliente.lembreteMensagem} rows={2} className="mt-2 w-full rounded-md border bg-card p-2 text-sm" />
-            <Linha rotulo="Finalizar sozinha após"><Input className="w-20" defaultValue={data.config.aguardandoCliente.finalizarDias} /> dias</Linha>
-          </Bloco>
-          <Bloco icon={Bell} titulo="Alerta sem resposta">
-            <Linha rotulo="Mostrar alerta vermelho após"><Input className="w-20" defaultValue={data.config.alertaHoras} /> horas</Linha>
-            <p className="mt-2 text-xs text-muted-foreground">A conversa ganha a marca "Xh sem resposta" e aparece no filtro Alerta +3h.</p>
-          </Bloco>
-          <Bloco icon={Crown} titulo="Cliente VIP">
-            <Linha rotulo="Pedidos a partir de"><Input className="w-20" defaultValue={data.vip.pedidosMin} /></Linha>
-            <Linha rotulo="ou total gasto a partir de (R$)"><Input className="w-28" defaultValue={data.vip.gastoMin} /></Linha>
-          </Bloco>
+          <Aguardando d={data} />
+          <Alerta d={data} />
+          <Vip d={data} />
           <Pesquisa d={data} />
           <Equipe d={data} />
         </div>
@@ -105,12 +98,14 @@ function Linha({ rotulo, children }: { rotulo: string; children: ReactNode }) {
   return <div className="mt-2 flex items-center justify-between gap-2 text-sm"><span>{rotulo}</span><span className="flex items-center gap-2">{children}</span></div>;
 }
 
+// TODO: criar conexões e QR Code reais pela UAZ API.
 function Conexoes({ d }: { d: D }) {
   const [qr, setQr] = useState(false);
   const [nome, setNome] = useState("");
   return (
     <Bloco icon={Smartphone} titulo="Números de WhatsApp" acao={<Button size="sm" onClick={() => setQr(true)}><Plus />Criar conexão</Button>}>
       <div className="space-y-2">
+        {!d.conexoes.some((c) => c.canal === "whatsapp") && <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">Nenhum número conectado.</p>}
         {d.conexoes.filter((c) => c.canal === "whatsapp").map((c) => (
           <div key={c.id} className="flex items-center gap-2 rounded-lg border p-2.5 text-sm">
             <CanalSelo canal="whatsapp" />
@@ -121,7 +116,7 @@ function Conexoes({ d }: { d: D }) {
       </div>
       <Dialog open={qr} onOpenChange={setQr}>
         <DialogContent>
-          <DialogHeader><DialogTitle>Nova conexão (UAZ API)</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>Nova conexão (UAZ API) — demonstração</DialogTitle></DialogHeader>
           <Input placeholder="Nome da conexão, ex.: Atacado" value={nome} onChange={(e) => setNome(e.target.value)} />
           <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed p-6">
             <div className="grid size-40 grid-cols-8 gap-0.5 bg-card p-2">
@@ -137,11 +132,13 @@ function Conexoes({ d }: { d: D }) {
   );
 }
 
+// TODO: conectar OAuth e pagamentos reais do Mercado Pago.
 function MercadoPago() {
   const [ok, setOk] = useState(false);
   return (
     <Bloco icon={CreditCard} titulo="Mercado Pago">
       <p className="text-sm text-muted-foreground">Gere links de pagamento direto no chat e confirme pagamentos automaticamente.</p>
+      <p className="mt-2 text-xs text-warn">Demonstração: a integração real ainda não está conectada.</p>
       {ok ? <div className="mt-3 flex items-center rounded-lg border p-2.5 text-sm">Conta Mania de Mulher LTDA<Status ok /></div>
         : <Button className="mt-3 w-full" onClick={() => { setOk(true); toast.success("Mercado Pago conectado"); }}>Conectar Mercado Pago</Button>}
     </Bloco>
@@ -149,37 +146,102 @@ function MercadoPago() {
 }
 
 function Horario({ d }: { d: D }) {
-  const [feriados, setFeriados] = useState(d.feriados);
+  const qc = useQueryClient();
+  const [horarios, setHorarios] = useState(d.horarios);
   const [novo, setNovo] = useState("");
+  const [prazo, setPrazo] = useState(d.config.prazoEnvioDias);
+  const [salvando, setSalvando] = useState(false);
+  const dias = Array.from({ length: 7 }, (_, dia) => horarios.find((h) => h.dia_semana === dia) ?? { dia_semana: dia, abre: null, fecha: null });
+  const mudar = (dia: number, campo: "abre" | "fecha", valor: string | null) => setHorarios((atual) => {
+    const existe = atual.some((h) => h.dia_semana === dia);
+    return existe ? atual.map((h) => h.dia_semana === dia ? { ...h, [campo]: valor } : h) : [...atual, { dia_semana: dia, abre: campo === "abre" ? valor : null, fecha: campo === "fecha" ? valor : null }];
+  });
+  const salvar = async () => {
+    setSalvando(true);
+    try {
+      await Promise.all(dias.map((h) => salvarHorarioComercial(h)));
+      await salvarConfig("prazo_envio_dias_uteis", prazo);
+      await qc.invalidateQueries({ queryKey: ["admin"] });
+      toast.success("Horários e prazo salvos");
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível salvar."); }
+    finally { setSalvando(false); }
+  };
   return (
-    <Bloco icon={Clock} titulo="Horário comercial">
+    <Bloco icon={Clock} titulo="Horário comercial" acao={<Button size="sm" variant="outline" disabled={salvando} onClick={() => void salvar()}>Salvar</Button>}>
       <div className="space-y-1.5">
-        {d.horarios.map((h) => (
+        {dias.map((h) => (
           <div key={h.dia_semana} className="flex items-center gap-2 text-sm">
             <span className="w-20">{DIAS[h.dia_semana]}</span>
-            <Switch defaultChecked={!!h.abre} />
-            <Input type="time" defaultValue={h.abre ?? "09:00"} className="h-8 w-28" /><span className="text-muted-foreground">às</span>
-            <Input type="time" defaultValue={h.fecha ?? "18:00"} className="h-8 w-28" />
+            <Switch checked={!!h.abre} onCheckedChange={(ativo) => setHorarios((atual) => atual.some((x) => x.dia_semana === h.dia_semana) ? atual.map((x) => x.dia_semana === h.dia_semana ? { ...x, abre: ativo ? "09:00" : null, fecha: ativo ? (x.fecha ?? "18:00") : null } : x) : [...atual, { dia_semana: h.dia_semana, abre: ativo ? "09:00" : null, fecha: ativo ? "18:00" : null }])} aria-label={`Ativar ${DIAS[h.dia_semana]}`} />
+            <Input type="time" disabled={!h.abre} value={h.abre?.slice(0, 5) ?? "09:00"} onChange={(e) => mudar(h.dia_semana, "abre", e.target.value)} className="h-8 w-28" /><span className="text-muted-foreground">às</span>
+            <Input type="time" disabled={!h.abre} value={h.fecha?.slice(0, 5) ?? "18:00"} onChange={(e) => mudar(h.dia_semana, "fecha", e.target.value)} className="h-8 w-28" />
           </div>
         ))}
       </div>
+      <Linha rotulo="Prazo de envio (dias úteis)"><Input type="number" min={0} className="w-20" value={prazo} onChange={(e) => setPrazo(Number(e.target.value))} /></Linha>
       <div className="mt-3 text-sm font-medium">Feriados</div>
       <div className="mt-1 flex flex-wrap gap-1.5">
-        {feriados.map((f) => <span key={f} className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs">{new Date(`${f}T12:00:00`).toLocaleDateString("pt-BR")}<button onClick={() => setFeriados(feriados.filter((x) => x !== f))} aria-label="Remover feriado"><Trash2 className="size-3" /></button></span>)}
+        {d.feriados.map((f) => <span key={f.data} className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs">{new Date(`${f.data}T12:00:00`).toLocaleDateString("pt-BR")}<button onClick={async () => { try { await removerFeriado(f.data); await qc.invalidateQueries({ queryKey: ["admin"] }); } catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível remover."); } }} aria-label="Remover feriado"><Trash2 className="size-3" /></button></span>)}
+        {!d.feriados.length && <span className="text-xs text-muted-foreground">Nenhum feriado cadastrado.</span>}
       </div>
-      <div className="mt-2 flex gap-2"><Input type="date" value={novo} onChange={(e) => setNovo(e.target.value)} className="h-8" /><Button size="sm" variant="outline" disabled={!novo} onClick={() => { setFeriados([...feriados, novo]); setNovo(""); }}>Adicionar</Button></div>
+      <div className="mt-2 flex gap-2"><Input type="date" value={novo} onChange={(e) => setNovo(e.target.value)} className="h-8" /><Button size="sm" variant="outline" disabled={!novo} onClick={async () => { try { await adicionarFeriado(novo); setNovo(""); await qc.invalidateQueries({ queryKey: ["admin"] }); } catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível adicionar."); } }}>Adicionar</Button></div>
     </Bloco>
   );
 }
 
 function ForaHorario({ d }: { d: D }) {
+  const qc = useQueryClient();
   const [ativo, setAtivo] = useState(d.config.foraHorario.ativo);
+  const [mensagem, setMensagem] = useState(d.config.foraHorario.mensagem);
+  const salvar = async () => {
+    try {
+      await salvarConfig("fora_do_horario", { ativa: ativo, mensagem, usar_horario_comercial: true });
+      await qc.invalidateQueries({ queryKey: ["admin"] }); toast.success("Resposta fora do horário salva");
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível salvar."); }
+  };
   return (
     <Bloco icon={MoonStar} titulo="Resposta fora do horário" acao={<Switch checked={ativo} onCheckedChange={setAtivo} aria-label="Ativar resposta fora do horário" />}>
-      <textarea disabled={!ativo} defaultValue={d.config.foraHorario.mensagem} rows={4} className="w-full rounded-md border bg-card p-2 text-sm disabled:opacity-50" />
+      <textarea disabled={!ativo} value={mensagem} onChange={(e) => setMensagem(e.target.value)} rows={4} className="w-full rounded-md border bg-card p-2 text-sm disabled:opacity-50" />
       <p className="mt-1 text-xs text-muted-foreground">Enviada fora dos dias e horários definidos em Horário comercial e nos feriados.</p>
+      <Button size="sm" variant="outline" className="mt-2" disabled={!mensagem.trim()} onClick={() => void salvar()}>Salvar mensagem</Button>
     </Bloco>
   );
+}
+
+function Aguardando({ d }: { d: D }) {
+  const qc = useQueryClient();
+  const [lembrete, setLembrete] = useState(d.config.aguardandoCliente.lembreteDias);
+  const [finalizar, setFinalizar] = useState(d.config.aguardandoCliente.finalizarDias);
+  const salvar = async () => {
+    try {
+      await Promise.all([salvarConfig("aguardando_cliente_lembrete_dias", lembrete), salvarConfig("aguardando_cliente_finalizar_dias", finalizar)]);
+      await qc.invalidateQueries({ queryKey: ["admin"] }); toast.success("Prazos de aguardando cliente salvos");
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível salvar."); }
+  };
+  return <Bloco icon={CalendarClock} titulo="Aguardando cliente" acao={<Button size="sm" variant="outline" onClick={() => void salvar()}>Salvar</Button>}>
+    <Linha rotulo="Enviar lembrete após"><Input type="number" min={1} className="w-20" value={lembrete} onChange={(e) => setLembrete(Number(e.target.value))} /> dias</Linha>
+    <textarea value={d.config.aguardandoCliente.lembreteMensagem} readOnly rows={2} className="mt-2 w-full rounded-md border bg-muted p-2 text-sm" />
+    <Linha rotulo="Finalizar sozinha após"><Input type="number" min={1} className="w-20" value={finalizar} onChange={(e) => setFinalizar(Number(e.target.value))} /> dias</Linha>
+  </Bloco>;
+}
+
+function Alerta({ d }: { d: D }) {
+  const qc = useQueryClient();
+  const [horas, setHoras] = useState(d.config.alertaHoras);
+  return <Bloco icon={Bell} titulo="Alerta sem resposta" acao={<Button size="sm" variant="outline" onClick={async () => { try { await salvarConfig("alerta_sem_resposta_horas", horas); await qc.invalidateQueries({ queryKey: ["admin"] }); toast.success("Alerta salvo"); } catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível salvar."); } }}>Salvar</Button>}>
+    <Linha rotulo="Mostrar alerta vermelho após"><Input type="number" min={1} className="w-20" value={horas} onChange={(e) => setHoras(Number(e.target.value))} /> horas</Linha>
+    <p className="mt-2 text-xs text-muted-foreground">A conversa ganha a marca de espera e entra no filtro de alertas.</p>
+  </Bloco>;
+}
+
+function Vip({ d }: { d: D }) {
+  const qc = useQueryClient();
+  const [pedidos, setPedidos] = useState(d.vip.pedidosMin);
+  const [gasto, setGasto] = useState(d.vip.gastoMin);
+  return <Bloco icon={Crown} titulo="Cliente VIP" acao={<Button size="sm" variant="outline" onClick={async () => { try { await salvarConfig("vip_criterio", { pedidos_minimos: pedidos, gasto_minimo: gasto }); await qc.invalidateQueries({ queryKey: ["admin"] }); toast.success("Critério VIP salvo"); } catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível salvar."); } }}>Salvar</Button>}>
+    <Linha rotulo="Pedidos a partir de"><Input type="number" min={0} className="w-20" value={pedidos} onChange={(e) => setPedidos(Number(e.target.value))} /></Linha>
+    <Linha rotulo="ou total gasto a partir de (R$)"><Input type="number" min={0} className="w-28" value={gasto} onChange={(e) => setGasto(Number(e.target.value))} /></Linha>
+  </Bloco>;
 }
 
 function RespostasRapidas() {
@@ -189,21 +251,24 @@ function RespostasRapidas() {
   const salvar = async () => {
     if (!edit) return;
     const atalho = edit.r.atalho.startsWith("/") ? edit.r.atalho : `/${edit.r.atalho}`;
-    await salvarRespostaRapida({ ...edit.r, atalho }, edit.antigo);
-    void qc.invalidateQueries({ queryKey: ["respostas"] }); setEdit(null); toast.success("Resposta rápida salva");
+    try {
+      await salvarRespostaRapida({ ...edit.r, atalho }, edit.antigo);
+      void qc.invalidateQueries({ queryKey: ["respostas"] }); setEdit(null); toast.success("Resposta rápida salva");
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível salvar."); }
   };
   return (
-    <Bloco icon={MessageSquareReply} titulo="Respostas rápidas" acao={<Button size="sm" variant="outline" onClick={() => setEdit({ r: { atalho: "/", texto: "" } })}><Plus />Nova</Button>}>
+    <Bloco icon={MessageSquareReply} titulo="Respostas rápidas" acao={<Button size="sm" variant="outline" onClick={() => setEdit({ r: { id: "", atalho: "/", texto: "", ativo: true } })}><Plus />Nova</Button>}>
       <ul className="divide-y text-sm">
         {data.map((r) => (
-          <li key={r.atalho} className="flex items-start gap-2 py-2">
+          <li key={r.id} className="flex items-start gap-2 py-2">
             <span className="w-20 shrink-0 font-semibold text-primary">{r.atalho}</span>
             <span className="line-clamp-2 flex-1 text-muted-foreground">{r.texto}</span>
-            <button onClick={() => setEdit({ r, antigo: r.atalho })} aria-label="Editar"><Pencil className="size-4 text-muted-foreground" /></button>
-            <button onClick={async () => { await excluirRespostaRapida(r.atalho); void qc.invalidateQueries({ queryKey: ["respostas"] }); }} aria-label="Excluir"><Trash2 className="size-4 text-destructive" /></button>
+            <button onClick={() => setEdit({ r, antigo: r.id })} aria-label="Editar"><Pencil className="size-4 text-muted-foreground" /></button>
+            <button onClick={async () => { try { await excluirRespostaRapida(r.id); void qc.invalidateQueries({ queryKey: ["respostas"] }); toast.success("Resposta rápida excluída"); } catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível excluir."); } }} aria-label="Excluir"><Trash2 className="size-4 text-destructive" /></button>
           </li>
         ))}
       </ul>
+      {!data.length && <p className="py-3 text-center text-xs text-muted-foreground">Nenhuma resposta rápida cadastrada.</p>}
       <Dialog open={!!edit} onOpenChange={(o) => !o && setEdit(null)}>
         <DialogContent>
           <DialogHeader><DialogTitle>{edit?.antigo ? "Editar" : "Nova"} resposta rápida</DialogTitle></DialogHeader>
@@ -220,7 +285,7 @@ function RespostasRapidas() {
 
 function IA({ d }: { d: D }) {
   const qc = useQueryClient();
-  const upd = async (id: string, p: Parameters<typeof atualizarConhecimento>[1]) => { await atualizarConhecimento(id, p); void qc.invalidateQueries({ queryKey: ["admin"] }); };
+  const upd = async (id: string, p: Parameters<typeof atualizarConhecimento>[1]) => { try { await atualizarConhecimento(id, p); void qc.invalidateQueries({ queryKey: ["admin"] }); } catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível atualizar."); } };
   return (
     <Bloco icon={BrainCircuit} titulo="Inteligência artificial" className="lg:col-span-2 2xl:col-span-1">
       <p className="mb-2 text-xs text-muted-foreground">Base de conhecimento aprendida com as conversas. Revise e aprove antes de a IA usar.</p>
@@ -244,76 +309,111 @@ function IA({ d }: { d: D }) {
           </div>
         ))}
       </div>
+      {!d.conhecimento.length && <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">Nenhum conhecimento para revisar.</p>}
     </Bloco>
   );
 }
 
 function Fluxos({ d }: { d: D }) {
+  const qc = useQueryClient();
+  const atualizar = async (acao: () => Promise<void>, sucesso: string) => {
+    try { await acao(); await qc.invalidateQueries({ queryKey: ["admin"] }); toast.success(sucesso); }
+    catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível salvar."); }
+  };
+  const novoFluxo = () => {
+    const nome = window.prompt("Nome do fluxo");
+    if (!nome?.trim()) return;
+    const gatilho = window.prompt("Gatilho do fluxo", "Marcação adicionada") ?? "";
+    void atualizar(() => criarFluxo(nome.trim(), gatilho.trim()), "Fluxo criado");
+  };
+  const novaEtapa = (fluxoId: string, ordem: number) => {
+    const espera = window.prompt("Espera em minutos", "60");
+    if (!espera) return;
+    const mensagem = window.prompt("Mensagem da etapa", "Oi, {nome_cliente}!");
+    if (!mensagem?.trim()) return;
+    void atualizar(() => adicionarEtapaFluxo(fluxoId, ordem, Number(espera), mensagem.trim()), "Etapa adicionada");
+  };
   return (
-    <Bloco icon={Workflow} titulo="Retornos automáticos">
+    <Bloco icon={Workflow} titulo="Retornos automáticos" acao={<Button size="sm" variant="outline" onClick={novoFluxo}><Plus />Novo fluxo</Button>}>
       <p className="mb-2 text-xs text-muted-foreground">Param automaticamente se o cliente responder ou pagar. Variáveis: {"{nome_cliente} {atendente} {produto} {link_pagamento} {valor}"}</p>
       <div className="space-y-3">
         {d.fluxos.map((f) => (
           <div key={f.id} className="rounded-lg border p-2.5">
-            <div className="flex items-center gap-2 text-sm"><span className="font-semibold">{f.nome}</span><Switch className="ml-auto" defaultChecked={f.ativo} aria-label={`Ativar ${f.nome}`} /></div>
+            <div className="flex items-center gap-2 text-sm"><span className="font-semibold">{f.nome}</span><Switch className="ml-auto" checked={f.ativo} onCheckedChange={(ativo) => void atualizar(() => salvarFluxoAtivo(f.id, ativo), "Fluxo atualizado")} aria-label={`Ativar ${f.nome}`} /></div>
             <div className="text-xs text-muted-foreground">Gatilho: {f.gatilho}</div>
             <ol className="mt-2 space-y-1.5 border-l-2 border-accent pl-3">
               {f.etapas.map((e) => (
-                <li key={e.id} className="text-xs"><span className="inline-flex items-center gap-1 font-medium"><Timer className="size-3" />Esperar {e.espera_horas}h</span><p className="text-muted-foreground">{e.mensagem}</p></li>
+                <li key={e.id} className="text-xs"><span className="inline-flex items-center gap-1 font-medium"><Timer className="size-3" />Esperar {e.espera_horas}h{e.so_em_horario_comercial ? " · horário comercial" : ""}</span><p className="text-muted-foreground">{e.mensagem}</p></li>
               ))}
             </ol>
-            <button className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-primary"><Plus className="size-3" />Adicionar etapa</button>
+            <button onClick={() => novaEtapa(f.id, f.etapas.length + 1)} className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-primary"><Plus className="size-3" />Adicionar etapa</button>
           </div>
         ))}
+        {!d.fluxos.length && <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">Nenhum retorno automático cadastrado.</p>}
       </div>
     </Bloco>
   );
 }
 
 function Pesquisa({ d }: { d: D }) {
-  const [perguntas, setPerguntas] = useState<PesquisaPergunta[]>(d.perguntas);
+  const qc = useQueryClient();
   const [ver, setVer] = useState(false);
+  const pesquisa = d.pesquisas[0];
+  const [horas, setHoras] = useState(d.config.pesquisaHorasApos);
   const rs = d.respostasPesquisa;
   const media = rs.length ? rs.reduce((s, r) => s + r.nota, 0) / rs.length : 0;
   const pctCompra = rs.length ? Math.round((rs.filter((r) => r.comprou).length / rs.length) * 100) : 0;
   const top = (lista: string[]) => Object.entries(lista.reduce<Record<string, number>>((a, m) => ({ ...a, [m]: (a[m] ?? 0) + 1 }), {})).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "-";
+  const executar = async (acao: () => Promise<void>, sucesso: string) => {
+    try { await acao(); await qc.invalidateQueries({ queryKey: ["admin"] }); toast.success(sucesso); }
+    catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível salvar."); }
+  };
+  const novaPergunta = () => {
+    if (!pesquisa) return;
+    const texto = window.prompt("Texto da nova pergunta");
+    if (texto?.trim()) void executar(() => adicionarPerguntaPesquisa(pesquisa.id, d.perguntas.length + 1, texto.trim()), "Pergunta adicionada");
+  };
   return (
-    <Bloco icon={Star} titulo="Pesquisa de satisfação" className="lg:col-span-2">
-      <p className="mb-3 text-xs text-muted-foreground">Enviada {d.config.pesquisaHorasApos}h após Finalizar o atendimento.</p>
-      <div className="grid gap-4 md:grid-cols-2">
-        <div>
-          <div className="mb-1 text-sm font-medium">Perguntas</div>
-          <ol className="space-y-1.5">
-            {perguntas.map((p, i) => (
-              <li key={p.id} className={cn("rounded-lg border p-2 text-sm", p.mostrar_se_pergunta_id && "ml-5 border-dashed")}>
-                {p.mostrar_se_pergunta_id && <div className="mb-0.5 flex items-center gap-1 text-[11px] font-medium text-info"><GitBranch className="size-3" />Se "{perguntas.find((x) => x.id === p.mostrar_se_pergunta_id)?.texto}" = {p.mostrar_se_resposta}</div>}
-                <div className="flex items-center gap-2"><span className="text-muted-foreground">{i + 1}.</span><span className="flex-1">{p.texto}</span>
-                  <span className="rounded bg-muted px-1.5 text-[10px]">{{ nota_1_5: "Nota 1-5", sim_nao: "Sim/Não", escolha: "Escolha", texto: "Texto" }[p.tipo]}</span></div>
-                {p.opcoes && <div className="mt-1 text-xs text-muted-foreground">{p.opcoes.join(" · ")}</div>}
-              </li>
-            ))}
-          </ol>
-          <Button size="sm" variant="outline" className="mt-2" onClick={() => setPerguntas([...perguntas, { id: `q${perguntas.length + 1}`, ordem: perguntas.length + 1, texto: "Deixe um comentário (opcional)", tipo: "texto", opcoes: null, mostrar_se_pergunta_id: null, mostrar_se_resposta: null }])}><Plus />Pergunta</Button>
-        </div>
-        <div>
-          <div className="mb-1 text-sm font-medium">Resultados</div>
-          <div className="grid grid-cols-2 gap-2">
-            {[["Nota média", media.toFixed(1)], ["Finalizou compra", `${pctCompra}%`], ["Motivo de compra", top(rs.filter((r) => r.comprou).map((r) => r.motivo))], ["Motivo de não compra", top(rs.filter((r) => !r.comprou).map((r) => r.motivo))]].map(([k, v]) => (
-              <div key={k} className="rounded-lg border p-2"><div className="text-[11px] text-muted-foreground">{k}</div><div className="font-semibold">{v}</div></div>
-            ))}
+    <Bloco icon={Star} titulo="Pesquisa de satisfação" className="lg:col-span-2" acao={pesquisa ? <Switch checked={pesquisa.ativa} onCheckedChange={(ativa) => void executar(() => salvarPesquisa(pesquisa.id, { ativa }), "Pesquisa atualizada")} aria-label="Ativar pesquisa" /> : undefined}>
+      {!pesquisa ? <div className="rounded-lg border border-dashed p-6 text-center"><p className="text-sm text-muted-foreground">Nenhuma pesquisa cadastrada.</p><Button size="sm" className="mt-3" onClick={() => void executar(criarPesquisa, "Pesquisa criada")}><Plus />Criar pesquisa</Button></div> : <>
+        <div className="mb-3 flex items-center gap-2 text-xs text-muted-foreground">Enviar <Input type="number" min={0.5} step={0.5} className="h-8 w-20" value={horas} onChange={(e) => setHoras(Number(e.target.value))} /> horas após finalizar <Button size="sm" variant="outline" onClick={() => void executar(() => salvarPesquisa(pesquisa.id, { enviar_apos_minutos: Math.round(horas * 60) }), "Tempo de envio salvo")}>Salvar</Button></div>
+        <div className="grid gap-4 md:grid-cols-2">
+          <div>
+            <div className="mb-1 text-sm font-medium">Perguntas</div>
+            <ol className="space-y-1.5">
+              {d.perguntas.map((p, i) => (
+                <li key={p.id} className={cn("rounded-lg border p-2 text-sm", p.mostrar_se_pergunta_id && "ml-5 border-dashed")}>
+                  {p.mostrar_se_pergunta_id && <div className="mb-0.5 flex items-center gap-1 text-[11px] font-medium text-info"><GitBranch className="size-3" />Se "{d.perguntas.find((x) => x.id === p.mostrar_se_pergunta_id)?.texto}" = {p.mostrar_se_resposta}</div>}
+                  <div className="flex items-center gap-2"><span className="text-muted-foreground">{i + 1}.</span><span className="flex-1">{p.texto}</span>
+                    <span className="rounded bg-muted px-1.5 text-[10px]">{{ nota_1_5: "Nota 1-5", sim_nao: "Sim/Não", escolha: "Escolha", texto: "Texto" }[p.tipo]}</span></div>
+                  {p.opcoes && <div className="mt-1 text-xs text-muted-foreground">{p.opcoes.join(" · ")}</div>}
+                </li>
+              ))}
+              {!d.perguntas.length && <li className="rounded-lg border border-dashed p-3 text-center text-xs text-muted-foreground">Nenhuma pergunta ainda.</li>}
+            </ol>
+            <Button size="sm" variant="outline" className="mt-2" onClick={novaPergunta}><Plus />Pergunta</Button>
           </div>
-          <div className="mt-3 text-xs font-medium">Nota por atendente</div>
-          {d.atendentes.map((a) => { const n = rs.filter((r) => r.atendente_id === a.id); if (!n.length) return null; const m = n.reduce((s, r) => s + r.nota, 0) / n.length;
-            return <div key={a.id} className="mt-1 flex items-center gap-2 text-xs"><span className="w-28">{a.nome}</span><div className="h-2 flex-1 rounded bg-muted"><div className="h-2 rounded bg-primary" style={{ width: `${(m / 5) * 100}%` }} /></div><span>{m.toFixed(1)}</span></div>; })}
-          <Button size="sm" variant="link" className="mt-1 px-0" onClick={() => setVer(true)}>Ver respostas</Button>
+          <div>
+            <div className="mb-1 text-sm font-medium">Resultados</div>
+            <div className="grid grid-cols-2 gap-2">
+              {[["Nota média", media.toFixed(1)], ["Finalizou compra", `${pctCompra}%`], ["Motivo de compra", top(rs.filter((r) => r.comprou).map((r) => r.motivo))], ["Motivo de não compra", top(rs.filter((r) => !r.comprou).map((r) => r.motivo))]].map(([k, v]) => (
+                <div key={k} className="rounded-lg border p-2"><div className="text-[11px] text-muted-foreground">{k}</div><div className="font-semibold">{v}</div></div>
+              ))}
+            </div>
+            <div className="mt-3 text-xs font-medium">Nota por atendente</div>
+            {d.atendentes.map((a) => { const n = rs.filter((r) => r.atendente_id === a.id); if (!n.length) return null; const m = n.reduce((s, r) => s + r.nota, 0) / n.length;
+              return <div key={a.id} className="mt-1 flex items-center gap-2 text-xs"><span className="w-28">{a.nome}</span><div className="h-2 flex-1 rounded bg-muted"><div className="h-2 rounded bg-primary" style={{ width: `${(m / 5) * 100}%` }} /></div><span>{m.toFixed(1)}</span></div>; })}
+            <Button size="sm" variant="link" className="mt-1 px-0" onClick={() => setVer(true)}>Ver respostas</Button>
+          </div>
         </div>
-      </div>
+      </>}
       <Dialog open={ver} onOpenChange={setVer}>
         <DialogContent>
           <DialogHeader><DialogTitle>Respostas da pesquisa</DialogTitle></DialogHeader>
           <ul className="divide-y text-sm">
-            {rs.map((r) => <li key={r.id} className="py-2"><div className="flex justify-between"><span className="font-medium">{d.atendentes.find((a) => a.id === r.atendente_id)?.nome}</span><span>Nota {r.nota}</span></div>
+            {rs.map((r) => <li key={r.id} className="py-2"><div className="flex justify-between"><span className="font-medium">{d.atendentes.find((a) => a.id === r.atendente_id)?.nome ?? "Sem atendente"}</span><span>Nota {r.nota}</span></div>
               <div className="text-xs text-muted-foreground">{r.comprou ? "Comprou" : "Não comprou"} · {r.motivo}{r.comentario ? ` · "${r.comentario}"` : ""}</div></li>)}
+            {!rs.length && <li className="py-6 text-center text-muted-foreground">Nenhuma resposta recebida.</li>}
           </ul>
         </DialogContent>
       </Dialog>
@@ -322,6 +422,7 @@ function Pesquisa({ d }: { d: D }) {
 }
 
 function Equipe({ d }: { d: D }) {
+  const { user } = useAuth();
   const qc = useQueryClient();
   const [de, setDe] = useState(""); const [para, setPara] = useState("");
   const regras = [["Conversa nova vai para quem tem menos abertas", d.config.roteamento.menosAbertas], ["Cliente que volta vai para a mesma atendente", d.config.roteamento.mesmaAtendente],
@@ -337,15 +438,16 @@ function Equipe({ d }: { d: D }) {
           </li>
         ))}
       </ul>
+      {!d.atendentes.length && <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">Nenhum atendente cadastrado.</p>}
       <div className="mt-3 text-sm font-medium">Transferir em massa</div>
       <div className="mt-1 flex items-center gap-2">
         <select value={de} onChange={(e) => setDe(e.target.value)} className="h-9 flex-1 rounded-md border bg-card px-2 text-sm" aria-label="De"><option value="">De...</option>{d.atendentes.map((a) => <option key={a.id} value={a.id}>{a.nome}</option>)}</select>
         <ArrowRightLeft className="size-4 shrink-0 text-muted-foreground" />
         <select value={para} onChange={(e) => setPara(e.target.value)} className="h-9 flex-1 rounded-md border bg-card px-2 text-sm" aria-label="Para"><option value="">Para...</option>{d.atendentes.filter((a) => a.id !== de).map((a) => <option key={a.id} value={a.id}>{a.nome}</option>)}</select>
       </div>
-      <Button size="sm" className="mt-2 w-full" disabled={!de || !para} onClick={async () => { const n = await transferirEmMassa(de, para); void qc.invalidateQueries(); toast.success(`${n} conversas transferidas`); }}>Transferir conversas abertas</Button>
+      <Button size="sm" className="mt-2 w-full" disabled={!de || !para || !user} onClick={async () => { if (!user) return; try { const n = await transferirEmMassa(de, para, user.id); void qc.invalidateQueries(); toast.success(`${n} conversas transferidas`); } catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível transferir."); } }}>Transferir conversas abertas</Button>
       <div className="mt-3 space-y-2">
-        {regras.map(([t, v]) => <label key={t} className="flex items-center justify-between gap-2 text-sm"><span>{t}</span><Switch defaultChecked={v} /></label>)}
+        {regras.map(([t, v]) => <label key={t} className="flex items-center justify-between gap-2 text-sm"><span>{t}</span><Switch checked={v} disabled /></label>)}
       </div>
     </Bloco>
   );

@@ -20,7 +20,7 @@ export function aplicarFiltro(lista: ConversaResumo[], f: string) {
     case "fila": return lista.filter(aberta).sort((a, b) => espera(b) - espera(a) || Number(b.jaComprou) - Number(a.jaComprou));
     case "sem_resposta": return lista.filter((r) => aberta(r) && r.conversa.ultima_mensagem_direcao === "cliente");
     case "aguardando": return lista.filter((r) => aberta(r) && r.conversa.ultima_mensagem_direcao === "atendente");
-    case "alerta": return lista.filter((r) => aberta(r) && espera(r) >= 180);
+    case "alerta": return lista.filter((r) => aberta(r) && espera(r) >= r.alertaHoras * 60);
     case "finalizadas": return lista.filter((r) => !aberta(r));
     case "carrinhos": return lista.filter((r) => r.carrinhoAberto);
     default: return lista;
@@ -36,12 +36,12 @@ function previa(r: ConversaResumo) {
   return p + (u.texto ?? "");
 }
 
-export function ConversationList({ lista, filtro, onFiltro, selecionada, onSelecionar, atendenteId }: {
+export function ConversationList({ lista, filtro, onFiltro, selecionada, onSelecionar, atendenteId, carregando }: {
   lista: ConversaResumo[]; filtro: string; onFiltro: (f: string) => void; selecionada: string | undefined;
-  onSelecionar: (id: string) => void; atendenteId: string | undefined;
+  onSelecionar: (id: string) => void; atendenteId: string | undefined; carregando?: boolean;
 }) {
   const [q, setQ] = useState("");
-  const { data: res } = useQuery({ queryKey: ["busca", q, atendenteId], queryFn: () => buscar(q, atendenteId), enabled: q.trim().length >= 2 });
+  const { data: res } = useQuery({ queryKey: ["busca", q, atendenteId], queryFn: () => buscar(q), enabled: q.trim().length >= 2 });
   const visiveis = aplicarFiltro(lista, filtro);
   const contar = (f: string) => aplicarFiltro(lista, f).length;
   return (
@@ -67,7 +67,7 @@ export function ConversationList({ lista, filtro, onFiltro, selecionada, onSelec
         )}
       </div>
       <div className="flex-1 overflow-y-auto">
-        {q.trim().length >= 2 ? (
+        {carregando ? <p className="p-6 text-center text-sm text-muted-foreground">Carregando conversas...</p> : q.trim().length >= 2 ? (
           <div>
             <Secao titulo={`Contatos (${res?.contatos.length ?? 0})`} />
             {res?.contatos.map((r) => <Item key={r.conversa.id} r={r} ativo={selecionada === r.conversa.id} onClick={() => onSelecionar(r.conversa.id)} termo={q} />)}
@@ -83,7 +83,9 @@ export function ConversationList({ lista, filtro, onFiltro, selecionada, onSelec
             ))}
           </div>
         ) : visiveis.length === 0 ? (
-          <p className="p-6 text-center text-sm text-muted-foreground">Nenhuma conversa neste filtro.</p>
+          <div className="p-6 text-center text-sm text-muted-foreground">
+            {lista.length === 0 ? <><p className="font-medium text-foreground">Nenhuma conversa ainda.</p><p className="mt-1">Conecte um número de WhatsApp no Admin.</p></> : <p>Nenhuma conversa neste filtro.</p>}
+          </div>
         ) : visiveis.map((r) => <Item key={r.conversa.id} r={r} ativo={selecionada === r.conversa.id} onClick={() => onSelecionar(r.conversa.id)} />)}
       </div>
     </aside>
@@ -96,7 +98,7 @@ function Secao({ titulo }: { titulo: string }) {
 
 function Item({ r, ativo, onClick, termo }: { r: ConversaResumo; ativo: boolean; onClick: () => void; termo?: string }) {
   const min = espera(r);
-  const alerta = r.conversa.status !== "finalizado" && min >= 180;
+  const alerta = r.conversa.status !== "finalizado" && min >= r.alertaHoras * 60;
   const naoLida = r.conversa.ultima_mensagem_direcao === "cliente" && r.conversa.status !== "finalizado";
   return (
     <button onClick={onClick} className={cn("flex w-full gap-3 border-b px-3 py-2.5 text-left transition-colors", ativo ? "bg-accent" : "hover:bg-muted")}>

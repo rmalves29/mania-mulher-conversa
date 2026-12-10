@@ -37,7 +37,7 @@ function Relatorio() {
   const navigate = Route.useNavigate();
   const canal = (s.canal === "whatsapp" || s.canal === "instagram" ? s.canal : "todos") as Canal | "todos";
   const { data: atendentes = [] } = useQuery({ queryKey: ["atendentes"], queryFn: listAtendentes });
-  const { data: r } = useQuery({ queryKey: ["relatorio", s.periodo, s.atendente, canal], queryFn: () => getRelatorio({ periodo: s.periodo, atendenteId: s.atendente, canal }) });
+  const { data: r, isLoading, error } = useQuery({ queryKey: ["relatorio", s.periodo, s.atendente, canal], queryFn: () => getRelatorio({ periodo: s.periodo, atendenteId: s.atendente, canal }) });
   const set = (k: "periodo" | "atendente" | "canal", v: string) => void navigate({ search: (p) => ({ ...p, [k]: v }) });
 
   const exportar = () => {
@@ -69,6 +69,8 @@ function Relatorio() {
           <Button onClick={exportar}><Download />Exportar</Button>
         </div>
 
+        {isLoading && <p className="rounded-xl border bg-card p-8 text-center text-sm text-muted-foreground">Calculando indicadores do período...</p>}
+        {error && <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">{error.message}</p>}
         {r && (<>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-8">
             <Card t="Conversas novas" v={r.cards.novas} sub="1ª mensagem do cliente no dia" />
@@ -119,6 +121,7 @@ function Relatorio() {
             </Painel>
             <Painel titulo="Clientes esperando agora">
               <ul className="divide-y">
+                {r.esperando.length === 0 && <li className="py-8 text-center text-sm text-muted-foreground">Nenhum cliente esperando agora.</li>}
                 {r.esperando.map((e) => (
                   <li key={e.resumo.conversa.id}>
                     <Link to="/atendimento" search={{ c: e.resumo.conversa.id }} className="flex items-center gap-2 py-2 hover:bg-muted">

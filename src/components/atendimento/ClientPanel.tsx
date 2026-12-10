@@ -18,7 +18,7 @@ const STATUS: Record<StatusPedido, { nome: string; cls: string }> = {
   PG: { nome: "pago por link", cls: "bg-accent text-accent-foreground" },
 };
 
-export function ClientPanel({ d, marcacoes }: { d: Detalhe; marcacoes: Marcacao[] }) {
+export function ClientPanel({ d, marcacoes, autorId }: { d: Detalhe; marcacoes: Marcacao[]; autorId: string }) {
   const qc = useQueryClient();
   const [resumo, setResumo] = useState<string[] | null>(null);
   const [carregando, setCarregando] = useState(false);
@@ -28,6 +28,7 @@ export function ClientPanel({ d, marcacoes }: { d: Detalhe; marcacoes: Marcacao[
   const ticket = s && s.pedidos_total ? s.total_gasto / s.pedidos_total : 0;
   const ativas = new Set(d.marcacoes.map((m) => m.id));
 
+  // TODO: substituir este resumo local demonstrativo pela IA real.
   const resumir = () => {
     setCarregando(true);
     window.setTimeout(() => {
@@ -53,6 +54,7 @@ export function ClientPanel({ d, marcacoes }: { d: Detalhe; marcacoes: Marcacao[
       </div>
 
       <div className="space-y-4 p-4">
+        <p className="rounded-md bg-muted px-2 py-1.5 text-[11px] text-muted-foreground">Pedidos, carrinho e CRM abaixo são dados de demonstração até a integração.</p>
         <div className="grid grid-cols-3 gap-2">
           {[["Pedidos", String(s?.pedidos_total ?? 0)], ["Total gasto", brl(s?.total_gasto ?? 0)], ["Ticket médio", brl(ticket)]].map(([k, v]) => (
             <div key={k} className="rounded-lg border bg-background/50 p-2 text-center">
@@ -108,7 +110,7 @@ export function ClientPanel({ d, marcacoes }: { d: Detalhe; marcacoes: Marcacao[
           <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Marcações</h3>
           <div className="flex flex-wrap gap-1.5">
             {marcacoes.map((m) => (
-              <button key={m.id} onClick={async () => { await alternarMarcacao(d.conversa.id, m.id); void qc.invalidateQueries({ queryKey: ["conversas"] }); void qc.invalidateQueries({ queryKey: ["conversa", d.conversa.id] }); }}
+              <button key={m.id} onClick={async () => { await alternarMarcacao(d.conversa.id, m.id, autorId); void qc.invalidateQueries({ queryKey: ["conversas"] }); void qc.invalidateQueries({ queryKey: ["conversa", d.conversa.id] }); }}
                 className={cn("inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium", ativas.has(m.id) ? "border-transparent text-primary-foreground" : "text-foreground/70 hover:bg-muted")}
                 style={ativas.has(m.id) ? { backgroundColor: m.cor } : undefined}>
                 {!ativas.has(m.id) && <span className="size-1.5 rounded-full" style={{ backgroundColor: m.cor }} />}{m.nome}
@@ -129,6 +131,7 @@ export function ClientPanel({ d, marcacoes }: { d: Detalhe; marcacoes: Marcacao[
         </div>
 
         <div>
+          <p className="mb-2 text-[11px] text-muted-foreground">Resumo local demonstrativo; a IA ainda não está conectada.</p>
           <Button onClick={resumir} disabled={carregando} className="w-full bg-info text-primary-foreground hover:bg-info/90">
             {carregando ? <Loader2 className="animate-spin" /> : <Sparkles />}Resumir conversa com IA
           </Button>

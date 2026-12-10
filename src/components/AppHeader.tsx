@@ -32,7 +32,7 @@ export function AppHeader({ children }: { children?: ReactNode }) {
             <div className="text-sm font-medium">{user.nome}</div>
             <div className="text-[11px] text-primary-foreground/70">{user.papel === "admin" ? "Administrador" : "Atendente"}</div>
           </div>
-          <button onClick={sair} className="rounded-md p-1.5 hover:bg-primary-foreground/10" aria-label="Sair"><LogOut className="size-4" /></button>
+          <button onClick={() => void sair()} className="rounded-md p-1.5 hover:bg-primary-foreground/10" aria-label="Sair"><LogOut className="size-4" /></button>
         </div>
       )}
     </header>

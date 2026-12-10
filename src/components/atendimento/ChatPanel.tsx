@@ -6,7 +6,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
-  alternarMarcacao, enviarMensagem, finalizarConversa, transferirConversa,
+  agendarMensagem, alternarMarcacao, enviarMensagem, finalizarConversa, transferirConversa,
   type Atendente, type Marcacao, type Mensagem, type RespostaRapida,
 } from "@/lib/data";
 import { brl, dataCurta, diffMin, hora } from "@/lib/data/tempo";
@@ -20,6 +20,7 @@ import type { getConversa } from "@/lib/data";
 
 export type Detalhe = NonNullable<Awaited<ReturnType<typeof getConversa>>>;
 
+// TODO: buscar o catálogo real da Shopify quando a integração for conectada.
 const PRODUTOS = [
   { nome: "Vestido Midi Floral", preco: 279.9, url: "https://maniademulher.com.br/products/vestido-midi-floral" },
   { nome: "Conjunto Alfaiataria Preto", preco: 389.9, url: "https://maniademulher.com.br/products/conjunto-alfaiataria" },
@@ -47,6 +48,7 @@ export function ChatPanel({ d, user, atendentes, marcacoes, respostas }: {
   const enviar = useMutation({
     mutationFn: (v: { texto: string; nota: boolean; tipo?: Mensagem["tipo"] }) => enviarMensagem(d.conversa.id, user, v.texto, v.nota, v.tipo ?? "texto"),
     onSuccess: atualizar,
+    onError: (error) => toast.error(error instanceof Error ? error.message : "Não foi possível concluir a ação."),
   });
   const submeter = () => {
     const t = texto.trim();
@@ -81,7 +83,7 @@ export function ChatPanel({ d, user, atendentes, marcacoes, respostas }: {
           <PopoverTrigger asChild><Button variant="outline" size="sm"><Tag />Marcar</Button></PopoverTrigger>
           <PopoverContent align="end" className="w-60 p-1">
             {marcacoes.map((m) => (
-              <button key={m.id} onClick={async () => { await alternarMarcacao(d.conversa.id, m.id); atualizar(); }}
+              <button key={m.id} onClick={async () => { await alternarMarcacao(d.conversa.id, m.id, user.id); atualizar(); }}
                 className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-muted">
                 <span className="size-2.5 rounded-full" style={{ backgroundColor: m.cor }} />
                 <span className="flex-1 text-left">{m.nome}</span>
@@ -140,8 +142,8 @@ export function ChatPanel({ d, user, atendentes, marcacoes, respostas }: {
           <Popover>
             <PopoverTrigger asChild><button className="rounded-full p-2 text-muted-foreground hover:bg-muted" aria-label="Anexar"><Paperclip className="size-5" /></button></PopoverTrigger>
             <PopoverContent side="top" align="start" className="w-44 p-1">
-              {[{ i: ImageIcon, n: "Foto", t: "imagem" as const }, { i: Film, n: "Vídeo", t: "video" as const }, { i: FileText, n: "Documento", t: "documento" as const }].map(({ i: I, n, t }) => (
-                <button key={n} onClick={() => { enviar.mutate({ texto: `${n} enviado`, nota: false, tipo: t }); toast.success(`${n} anexado`); }} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-muted"><I className="size-4" />{n}</button>
+              {[{ i: ImageIcon, n: "Foto", t: "imagem" as const }, { i: Film, n: "Vídeo", t: "video" as const }, { i: FileText, n: "Documento", t: "documento" as const }].map(({ i: I, n }) => (
+                <button key={n} onClick={() => toast(`O envio de ${n.toLowerCase()} será ativado com a conexão do canal.`)} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-muted"><I className="size-4" />{n}</button>
               ))}
             </PopoverContent>
           </Popover>
@@ -161,7 +163,7 @@ export function ChatPanel({ d, user, atendentes, marcacoes, respostas }: {
             <>
               <button onClick={() => setDialogo("agendar")} className="rounded-full p-2 text-muted-foreground hover:bg-muted" aria-label="Agendar mensagem"><Clock className="size-5" /></button>
               <button onClick={() => {
-                if (gravando) { enviar.mutate({ texto: "Áudio gravado pela atendente (transcrição automática).", nota: false, tipo: "audio" }); }
+                if (gravando) { toast("A gravação e o envio de áudio serão ativados com a conexão do canal."); }
                 setGravando(!gravando);
               }} className={cn("flex size-10 items-center justify-center rounded-full text-primary-foreground", gravando ? "bg-destructive" : "bg-whatsapp")} aria-label={gravando ? "Parar e enviar áudio" : "Gravar áudio"}>
                 {gravando ? <Square className="size-4" /> : <Mic className="size-5" />}
@@ -184,7 +186,7 @@ export function ChatPanel({ d, user, atendentes, marcacoes, respostas }: {
         </div>
       </div>
 
-      <Dialogos dialogo={dialogo} fechar={() => setDialogo(null)} d={d} atendentes={atendentes} atualizar={atualizar} inserir={inserir} />
+      <Dialogos dialogo={dialogo} fechar={() => setDialogo(null)} d={d} atendentes={atendentes} atualizar={atualizar} inserir={inserir} autor={user} />
     </section>
   );
 }
@@ -257,13 +259,16 @@ function Audio() {
   );
 }
 
-function Dialogos({ dialogo, fechar, d, atendentes, atualizar, inserir }: {
-  dialogo: string | null; fechar: () => void; d: Detalhe; atendentes: Atendente[]; atualizar: () => void; inserir: (t: string) => void;
+function Dialogos({ dialogo, fechar, d, atendentes, atualizar, inserir, autor }: {
+  dialogo: string | null; fechar: () => void; d: Detalhe; atendentes: Atendente[]; atualizar: () => void; inserir: (t: string) => void; autor: Atendente;
 }) {
   const [para, setPara] = useState("");
   const [comprou, setComprou] = useState(false);
   const [valor, setValor] = useState("");
-  const [quando, setQuando] = useState("2026-12-11T10:00");
+  const [quando, setQuando] = useState(() => {
+    const data = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    return new Date(data.getTime() - data.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  });
   const [msgAg, setMsgAg] = useState("");
   return (
     <Dialog open={dialogo !== null} onOpenChange={(o) => !o && fechar()}>
@@ -278,7 +283,7 @@ function Dialogos({ dialogo, fechar, d, atendentes, atualizar, inserir }: {
               </button>
             ))}
           </div>
-          <DialogFooter><Button disabled={!para} onClick={async () => { await transferirConversa(d.conversa.id, para); atualizar(); toast.success("Conversa transferida"); fechar(); }}>Transferir</Button></DialogFooter>
+          <DialogFooter><Button disabled={!para} onClick={async () => { await transferirConversa(d.conversa.id, para, autor.id); atualizar(); toast.success("Conversa transferida"); fechar(); }}>Transferir</Button></DialogFooter>
         </>)}
         {dialogo === "finalizar" && (<>
           <DialogHeader><DialogTitle>Finalizar atendimento</DialogTitle></DialogHeader>
@@ -286,7 +291,7 @@ function Dialogos({ dialogo, fechar, d, atendentes, atualizar, inserir }: {
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={comprou} onChange={(e) => setComprou(e.target.checked)} className="size-4 accent-primary" />Cliente comprou</label>
           {comprou && <Input placeholder="Valor da venda (R$)" value={valor} onChange={(e) => setValor(e.target.value)} inputMode="decimal" />}
           <DialogFooter><Button onClick={async () => {
-            await finalizarConversa(d.conversa.id, comprou, comprou ? Number(valor.replace(",", ".")) || null : null);
+            await finalizarConversa(d.conversa.id, autor, comprou, comprou ? Number(valor.replace(",", ".")) || null : null);
             atualizar(); toast.success("Atendimento finalizado"); fechar(); setComprou(false); setValor("");
           }}>Finalizar</Button></DialogFooter>
         </>)}
@@ -294,7 +299,13 @@ function Dialogos({ dialogo, fechar, d, atendentes, atualizar, inserir }: {
           <DialogHeader><DialogTitle>Agendar mensagem</DialogTitle></DialogHeader>
           <Input type="datetime-local" value={quando} onChange={(e) => setQuando(e.target.value)} />
           <textarea value={msgAg} onChange={(e) => setMsgAg(e.target.value)} rows={3} placeholder="Mensagem" className="w-full rounded-md border bg-card p-2 text-sm" />
-          <DialogFooter><Button disabled={!msgAg.trim()} onClick={() => { toast.success(`Mensagem agendada para ${new Date(quando).toLocaleString("pt-BR")}`); setMsgAg(""); fechar(); }}>Agendar</Button></DialogFooter>
+          {d.agendadas.filter((m) => m.status === "pendente").length > 0 && <div className="rounded-md bg-muted p-2 text-xs text-muted-foreground">{d.agendadas.filter((m) => m.status === "pendente").length} mensagem(ns) já agendada(s) nesta conversa.</div>}
+          <DialogFooter><Button disabled={!msgAg.trim() || new Date(quando).getTime() <= Date.now()} onClick={async () => {
+            try {
+              await agendarMensagem(d.conversa.id, autor.id, msgAg.trim(), quando);
+              atualizar(); toast.success(`Mensagem agendada para ${new Date(quando).toLocaleString("pt-BR")}`); setMsgAg(""); fechar();
+            } catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível agendar."); }
+          }}>Agendar</Button></DialogFooter>
         </>)}
         {dialogo === "produto" && (<>
           <DialogHeader><DialogTitle>Produto da Shopify</DialogTitle></DialogHeader>

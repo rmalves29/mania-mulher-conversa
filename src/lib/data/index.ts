@@ -1,172 +1,562 @@
-// Camada de dados. Hoje usa dados de exemplo em memória (./mock); trocar cada função
-// pela consulta equivalente às tabelas atendimento_* do Supabase externo.
-import * as db from "./mock";
-import type { Atendente, ConversaResumo, Mensagem, Marcacao, RespostaRapida, Canal } from "./types";
-import { AGORA, diffMin, minutosAtras } from "./tempo";
+// Única camada de acesso ao Supabase externo. Nenhuma tabela ou política é criada aqui.
+import type { PostgrestError } from "@supabase/supabase-js";
+import { supabase } from "@/integrations/supabase/client";
+import type { Database, Json } from "@/integrations/supabase/types";
+import { crm as crmDemo, shopify as shopifyDemo } from "./integracoes-demo";
+import type {
+  Atendente, Atendimento, Canal, Conexao, Conhecimento, Contato, Conversa, ConversaResumo, Direcao,
+  Feriado, Fluxo, FluxoEtapa, HorarioComercial, Marcacao, Mensagem, MensagemAgendada, Origem, Pagamento,
+  Pesquisa, PesquisaPergunta, PesquisaResposta, Papel, RespostaRapida, StatusConversa, TipoMensagem, TipoPergunta,
+} from "./types";
 
 export * from "./types";
-const espera = <T,>(v: T): Promise<T> => Promise.resolve(structuredClone(v));
 
-export const listAtendentes = () => espera(db.atendentes);
-export const listConexoes = () => espera(db.conexoes);
-export const listMarcacoes = () => espera(db.marcacoes);
+type Row<T extends keyof Database["public"]["Tables"]> = Database["public"]["Tables"][T]["Row"];
+type AtendenteRow = Row<"atendimento_atendentes">;
+type ContatoRow = Row<"atendimento_contatos">;
+type ConexaoRow = Row<"atendimento_conexoes">;
+type ConversaRow = Row<"atendimento_conversas">;
+type MensagemRow = Row<"atendimento_mensagens">;
+type AtendimentoRow = Row<"atendimento_atendimentos">;
+type ConversaJoin = ConversaRow & { contato: ContatoRow; conexao: ConexaoRow; atendente: AtendenteRow | null };
 
-function resumo(id: string): ConversaResumo | null {
-  const conversa = db.conversas.find((c) => c.id === id);
+async function linhas<T>(consulta: PromiseLike<{ data: T[] | null; error: PostgrestError | null }>): Promise<T[]> {
+  const { data, error } = await consulta;
+  if (error) throw new Error(error.message);
+  return data ?? [];
+}
+async function uma<T>(consulta: PromiseLike<{ data: T; error: PostgrestError | null }>): Promise<T> {
+  const { data, error } = await consulta;
+  if (error) throw new Error(error.message);
+  return data;
+}
+function erro(error: PostgrestError | null) {
+  if (error) throw new Error(error.message);
+}
+
+const mapAtendente = (a: Omit<AtendenteRow, "criado_em">): Atendente => ({ ...a, papel: a.papel as Papel });
+const mapContato = (c: ContatoRow): Contato => ({ ...c, nome: c.nome ?? c.telefone ?? c.instagram_usuario ?? "Cliente sem nome" });
+const mapConexao = (c: ConexaoRow): Conexao => ({ ...c, canal: c.canal as Canal, status: c.status as Conexao["status"] });
+const mapConversa = (c: ConversaRow): Conversa => ({ ...c, status: c.status as StatusConversa, ultima_mensagem_direcao: c.ultima_mensagem_direcao as Direcao | null });
+const mapMensagem = (m: MensagemRow): Mensagem => ({
+  id: m.id, conversa_id: m.conversa_id, direcao: m.direcao as Direcao, autor_id: m.autor_id,
+  origem: m.origem as Origem, tipo: m.tipo as TipoMensagem, texto: m.texto, midia_url: m.midia_url,
+  transcricao: m.transcricao, nota_interna: m.nota_interna, enviada_em: m.enviada_em,
+});
+const mapAtendimento = (a: AtendimentoRow): Atendimento => ({
+  id: a.id, conversa_id: a.conversa_id, atendente_id: a.atendente_id, iniciado_em: a.iniciado_em,
+  primeira_resposta_em: a.primeira_resposta_em, finalizado_em: a.finalizado_em,
+  finalizado_automatico: a.finalizado_automatico, resolvido_pela_ia: a.resolvido_pela_ia,
+  comprou: a.comprou, valor_venda: a.valor_venda, resumo: a.resumo,
+});
+const mapMarcacao = (m: Row<"atendimento_marcacoes">): Marcacao => ({ ...m, cor: m.cor ?? "#64748b" });
+const mapPagamento = (p: Row<"atendimento_pagamentos">): Pagamento => ({
+  id: p.id, conversa_id: p.conversa_id, tipo: p.tipo as Pagamento["tipo"], valor: p.valor ?? 0,
+  link: p.link, status: p.status as Pagamento["status"], pago_em: p.pago_em,
+});
+
+// TODO: Shopify e CRM continuam demonstrativos até a integração com as APIs reais.
+function demoContato(contatoId: string) {
+  const chaves = Object.keys(shopifyDemo);
+  const hash = Array.from(contatoId).reduce((n, c) => n + c.charCodeAt(0), 0);
+  const chave = chaves[hash % Math.max(chaves.length, 1)];
+  return { shopify: chave ? shopifyDemo[chave] ?? null : null, crm: chave ? crmDemo[chave] ?? null : null };
+}
+
+export async function getAtendentePorAuthUserId(authUserId: string) {
+  const atendente = await uma(supabase.from("atendimento_atendentes").select("id, auth_user_id, nome, papel, online, ativo")
+    .eq("auth_user_id", authUserId).maybeSingle());
+  return atendente ? mapAtendente(atendente) : null;
+}
+export async function listAtendentes() {
+  return (await linhas(supabase.from("atendimento_atendentes").select("*").order("nome").limit(500))).map(mapAtendente);
+}
+export async function listConexoes() {
+  return (await linhas(supabase.from("atendimento_conexoes").select("*").order("nome").limit(100))).map(mapConexao);
+}
+export async function listMarcacoes() {
+  return (await linhas(supabase.from("atendimento_marcacoes").select("*").order("nome").limit(100))).map(mapMarcacao);
+}
+
+async function montarResumos(registros: ConversaJoin[]): Promise<ConversaResumo[]> {
+  if (!registros.length) return [];
+  const ids = registros.map((r) => r.id);
+  const [mensagens, atendimentos, alertaConfig] = await Promise.all([
+    linhas(supabase.from("atendimento_mensagens").select("*").in("conversa_id", ids).order("enviada_em", { ascending: false }).limit(5000)),
+    linhas(supabase.from("atendimento_atendimentos").select("*").in("conversa_id", ids).order("iniciado_em", { ascending: false }).limit(5000)),
+    uma(supabase.from("atendimento_config").select("valor").eq("chave", "alerta_sem_resposta_horas").maybeSingle()),
+  ]);
+  const alertaHoras = typeof alertaConfig?.valor === "number" ? alertaConfig.valor : 3;
+  const ultimaPorConversa = new Map<string, MensagemRow>();
+  mensagens.forEach((m) => { if (!m.nota_interna && !ultimaPorConversa.has(m.conversa_id)) ultimaPorConversa.set(m.conversa_id, m); });
+  const atendimentoPorConversa = new Map<string, AtendimentoRow>();
+  atendimentos.forEach((a) => { if (!atendimentoPorConversa.has(a.conversa_id)) atendimentoPorConversa.set(a.conversa_id, a); });
+  const atendimentoIds = [...atendimentoPorConversa.values()].map((a) => a.id);
+  const vinculos = atendimentoIds.length ? await linhas(supabase.from("atendimento_marcacoes_atendimento")
+    .select("atendimento_id, marcacao:atendimento_marcacoes(*)").in("atendimento_id", atendimentoIds).limit(1000)) : [];
+  const marcacoesPorAtendimento = new Map<string, Marcacao[]>();
+  vinculos.forEach((v) => {
+    const atual = marcacoesPorAtendimento.get(v.atendimento_id) ?? [];
+    if (v.marcacao) atual.push(mapMarcacao(v.marcacao));
+    marcacoesPorAtendimento.set(v.atendimento_id, atual);
+  });
+  return registros.map((r) => {
+    const atendimento = atendimentoPorConversa.get(r.id);
+    return {
+      conversa: mapConversa(r), contato: mapContato(r.contato), conexao: mapConexao(r.conexao),
+      atendente: r.atendente ? mapAtendente(r.atendente) : null,
+      ultima: ultimaPorConversa.has(r.id) ? mapMensagem(ultimaPorConversa.get(r.id)!) : null,
+      marcacoes: atendimento ? marcacoesPorAtendimento.get(atendimento.id) ?? [] : [],
+      // Integrações ainda simuladas não alimentam etiquetas ou a ordenação da fila real.
+      carrinhoAberto: false, jaComprou: false, alertaHoras,
+    };
+  });
+}
+
+export async function listConversas(opts: { conexaoId?: string } = {}) {
+  // Não filtramos por atendente no navegador: a RLS já libera as próprias conversas e as sem dono.
+  let consulta = supabase.from("atendimento_conversas").select(`
+    *, contato:atendimento_contatos!inner(*), conexao:atendimento_conexoes!inner(*), atendente:atendimento_atendentes(*)
+  `).order("ultima_mensagem_em", { ascending: false, nullsFirst: false }).limit(500);
+  if (opts.conexaoId) consulta = consulta.eq("conexao_id", opts.conexaoId);
+  return montarResumos(await linhas(consulta) as ConversaJoin[]);
+}
+
+export async function getConversa(id: string) {
+  if (!id) return null;
+  const conversa = await uma(supabase.from("atendimento_conversas").select(`
+    *, contato:atendimento_contatos!inner(*), conexao:atendimento_conexoes!inner(*), atendente:atendimento_atendentes(*)
+  `).eq("id", id).maybeSingle());
   if (!conversa) return null;
-  const contato = db.contatos.find((c) => c.id === conversa.contato_id);
-  const conexao = db.conexoes.find((c) => c.id === conversa.conexao_id);
-  if (!contato || !conexao) return null;
-  const msgs = db.mensagens.filter((mm) => mm.conversa_id === id && !mm.nota_interna);
-  const shop = db.shopify[contato.id];
+  const resumo = (await montarResumos([conversa as ConversaJoin]))[0];
+  if (!resumo) return null;
+  const [mensagensRows, atendimentosRows, pagamentosRows, agendadasRows] = await Promise.all([
+    linhas(supabase.from("atendimento_mensagens").select("*").eq("conversa_id", id).order("enviada_em").limit(1000)),
+    linhas(supabase.from("atendimento_atendimentos").select("*").eq("conversa_id", id).order("iniciado_em", { ascending: false }).limit(100)),
+    linhas(supabase.from("atendimento_pagamentos").select("*").eq("conversa_id", id).order("criado_em", { ascending: false }).limit(100)),
+    linhas(supabase.from("atendimento_mensagens_agendadas").select("*").eq("conversa_id", id).order("enviar_em").limit(100)),
+  ]);
+  const ultimo = atendimentosRows.find((a) => a.finalizado_em);
+  const demo = demoContato(resumo.contato.id);
   return {
-    conversa, contato, conexao,
-    atendente: db.atendentes.find((a) => a.id === conversa.atendente_id) ?? null,
-    ultima: msgs[msgs.length - 1] ?? null,
-    marcacoes: (db.conversaMarcacoes[id] ?? []).map((t) => db.marcacoes.find((x) => x.id === t)).filter((x): x is Marcacao => !!x),
-    carrinhoAberto: !!shop?.carrinho,
-    jaComprou: (shop?.pedidos_total ?? 0) > 0,
+    ...resumo,
+    mensagens: mensagensRows.map(mapMensagem),
+    ultimoAtendimento: ultimo ? mapAtendimento(ultimo) : null,
+    pagamentos: pagamentosRows.map(mapPagamento),
+    agendadas: agendadasRows.map((m): MensagemAgendada => ({ ...m })),
+    // TODO: sugestões automáticas serão ligadas à IA; nenhuma sugestão fictícia é exibida no chat.
+    sugestaoIA: null as string | null,
+    shopify: demo.shopify,
+    crm: demo.crm,
   };
 }
 
-export function listConversas(opts: { atendenteId?: string; conexaoId?: string }) {
-  const lista = db.conversas
-    .filter((c) => (!opts.atendenteId || c.atendente_id === opts.atendenteId) && (!opts.conexaoId || c.conexao_id === opts.conexaoId))
-    .map((c) => resumo(c.id)).filter((x): x is ConversaResumo => !!x)
-    .sort((a, b) => b.conversa.ultima_mensagem_em.localeCompare(a.conversa.ultima_mensagem_em));
-  return espera(lista);
+async function atendimentoAberto(conversaId: string, autorId: string) {
+  const existente = await uma(supabase.from("atendimento_atendimentos").select("*").eq("conversa_id", conversaId)
+    .is("finalizado_em", null).order("iniciado_em", { ascending: false }).limit(1).maybeSingle());
+  const agora = new Date().toISOString();
+  if (existente) {
+    if (!existente.primeira_resposta_em) {
+      const { error } = await supabase.from("atendimento_atendimentos").update({ primeira_resposta_em: agora, atendente_id: autorId }).eq("id", existente.id);
+      erro(error);
+    }
+    return existente;
+  }
+  const primeira = await uma(supabase.from("atendimento_mensagens").select("enviada_em").eq("conversa_id", conversaId)
+    .eq("direcao", "cliente").order("enviada_em").limit(1).maybeSingle());
+  const criado = await uma(supabase.from("atendimento_atendimentos").insert({
+    conversa_id: conversaId, atendente_id: autorId, iniciado_em: primeira?.enviada_em ?? agora, primeira_resposta_em: agora,
+  }).select("*").single());
+  if (!criado) throw new Error("Não foi possível iniciar o atendimento.");
+  return criado;
 }
 
-export function getConversa(id: string) {
-  const r = resumo(id);
-  if (!r) return espera(null);
-  const mensagens = db.mensagens.filter((m) => m.conversa_id === id).sort((a, b) => a.enviada_em.localeCompare(b.enviada_em));
-  const ultimoAtendimento = db.atendimentos.filter((a) => a.conversa_id === id && a.finalizado_em)
-    .sort((a, b) => (b.finalizado_em ?? "").localeCompare(a.finalizado_em ?? ""))[0] ?? null;
-  return espera({
-    ...r, mensagens, ultimoAtendimento,
-    pagamentos: db.pagamentos.filter((p) => p.conversa_id === id),
-    sugestaoIA: db.sugestoesIA[id] ?? null,
-    shopify: db.shopify[r.contato.id] ?? null,
-    crm: db.crm[r.contato.id] ?? null,
+export async function enviarMensagem(conversaId: string, autor: Atendente, texto: string, nota: boolean, tipo: Mensagem["tipo"] = "texto") {
+  const enviadaEm = new Date().toISOString();
+  const nova = await uma(supabase.from("atendimento_mensagens").insert({
+    conversa_id: conversaId, direcao: "atendente", autor_id: autor.id, origem: "sistema", tipo,
+    texto: tipo === "audio" ? null : texto, midia_url: null, transcricao: tipo === "audio" ? texto : null,
+    nota_interna: nota, enviada_em: enviadaEm,
+  }).select("*").single());
+  if (!nova) throw new Error("Não foi possível enviar a mensagem.");
+  if (!nota) {
+    const atual = await uma(supabase.from("atendimento_conversas").select("status, atendente_id").eq("id", conversaId).single());
+    const { error } = await supabase.from("atendimento_conversas").update({
+      ultima_mensagem_em: enviadaEm, ultima_mensagem_direcao: "atendente", aguardando_resposta_desde: null,
+      status: atual?.status === "novo" ? "em_atendimento" : atual?.status ?? "em_atendimento",
+      atendente_id: atual?.atendente_id ?? autor.id,
+    }).eq("id", conversaId);
+    erro(error);
+    await atendimentoAberto(conversaId, autor.id);
+  }
+  return mapMensagem(nova);
+}
+
+async function marcar(atendimentoId: string, nome: string) {
+  const tag = await uma(supabase.from("atendimento_marcacoes").select("id").ilike("nome", nome).limit(1).maybeSingle());
+  if (!tag) return;
+  const { error } = await supabase.from("atendimento_marcacoes_atendimento").upsert({ atendimento_id: atendimentoId, marcacao_id: tag.id });
+  erro(error);
+}
+
+export async function finalizarConversa(conversaId: string, autor: Atendente, comprou: boolean, valor: number | null) {
+  const atendimento = await atendimentoAberto(conversaId, autor.id);
+  const agora = new Date().toISOString();
+  const { error: erroAtendimento } = await supabase.from("atendimento_atendimentos").update({
+    finalizado_em: agora, finalizado_automatico: false, comprou, valor_venda: valor,
+    resumo: comprou ? `Venda concluída${valor ? ` de R$ ${valor.toFixed(2)}` : ""}.` : "Atendimento finalizado sem venda.",
+  }).eq("id", atendimento.id);
+  erro(erroAtendimento);
+  const { error: erroConversa } = await supabase.from("atendimento_conversas").update({ status: "finalizado", aguardando_resposta_desde: null }).eq("id", conversaId);
+  erro(erroConversa);
+  await marcar(atendimento.id, "Finalizado");
+  if (comprou) await marcar(atendimento.id, "Comprou");
+  return true;
+}
+
+export async function transferirConversa(conversaId: string, atendenteId: string, feitaPor: string) {
+  const atual = await uma(supabase.from("atendimento_conversas").select("atendente_id").eq("id", conversaId).single());
+  const { error: erroTransferencia } = await supabase.from("atendimento_transferencias").insert({
+    conversa_id: conversaId, de_atendente_id: atual?.atendente_id ?? null, para_atendente_id: atendenteId, feita_por: feitaPor,
   });
+  erro(erroTransferencia);
+  const { error } = await supabase.from("atendimento_conversas").update({ atendente_id: atendenteId }).eq("id", conversaId);
+  erro(error);
+  return true;
 }
 
-export function enviarMensagem(conversaId: string, autor: Atendente, texto: string, nota: boolean, tipo: Mensagem["tipo"] = "texto") {
-  const nova: Mensagem = {
-    id: `m${Date.now()}`, conversa_id: conversaId, direcao: "atendente", autor_id: autor.id, origem: "sistema", tipo,
-    texto: tipo === "audio" ? null : texto, midia_url: tipo === "texto" ? null : "midia", transcricao: tipo === "audio" ? texto : null,
-    nota_interna: nota, enviada_em: new Date(AGORA + 60000).toISOString(),
+export async function transferirEmMassa(de: string, para: string, feitaPor: string) {
+  const conversas = await linhas(supabase.from("atendimento_conversas").select("id").eq("atendente_id", de).neq("status", "finalizado").limit(1000));
+  if (!conversas.length) return 0;
+  const { error: erroTransferencias } = await supabase.from("atendimento_transferencias").insert(conversas.map((c) => ({
+    conversa_id: c.id, de_atendente_id: de, para_atendente_id: para, feita_por: feitaPor,
+  })));
+  erro(erroTransferencias);
+  const { error } = await supabase.from("atendimento_conversas").update({ atendente_id: para }).in("id", conversas.map((c) => c.id));
+  erro(error);
+  return conversas.length;
+}
+
+export async function alternarMarcacao(conversaId: string, marcacaoId: string, autorId: string) {
+  let atendimento = await uma(supabase.from("atendimento_atendimentos").select("*").eq("conversa_id", conversaId)
+    .order("iniciado_em", { ascending: false }).limit(1).maybeSingle());
+  if (!atendimento) {
+    const conversa = await uma(supabase.from("atendimento_conversas").select("atendente_id, status").eq("id", conversaId).single());
+    const agora = new Date().toISOString();
+    atendimento = await uma(supabase.from("atendimento_atendimentos").insert({
+      conversa_id: conversaId, atendente_id: conversa?.atendente_id ?? autorId, iniciado_em: agora,
+      finalizado_em: conversa?.status === "finalizado" ? agora : null,
+    }).select("*").single());
+  }
+  if (!atendimento) throw new Error("Não foi possível iniciar o atendimento para marcar.");
+  const vinculo = await uma(supabase.from("atendimento_marcacoes_atendimento").select("marcacao_id")
+    .eq("atendimento_id", atendimento.id).eq("marcacao_id", marcacaoId).maybeSingle());
+  const resultado = vinculo
+    ? await supabase.from("atendimento_marcacoes_atendimento").delete().eq("atendimento_id", atendimento.id).eq("marcacao_id", marcacaoId)
+    : await supabase.from("atendimento_marcacoes_atendimento").insert({ atendimento_id: atendimento.id, marcacao_id: marcacaoId });
+  erro(resultado.error);
+  return true;
+}
+
+function textoILike(valor: string) {
+  return valor.replace(/[%,()]/g, " ").replace(/[_]/g, " ").trim();
+}
+export async function buscar(q: string) {
+  const termo = q.trim();
+  if (termo.length < 2) return { contatos: [] as ConversaResumo[], mensagens: [] as { resumo: ConversaResumo; mensagem: Mensagem }[] };
+  const like = textoILike(termo);
+  const [contatos, mensagens] = await Promise.all([
+    linhas(supabase.from("atendimento_contatos").select("id").or(`nome.ilike.%${like}%,telefone.ilike.%${like}%,instagram_usuario.ilike.%${like}%`).limit(50)),
+    linhas(supabase.from("atendimento_mensagens").select("*").textSearch("busca", termo, { config: "portuguese", type: "websearch" }).order("enviada_em", { ascending: false }).limit(50)),
+  ]);
+  const todas = await listConversas();
+  const porContato = new Map(todas.map((r) => [r.contato.id, r]));
+  const porConversa = new Map(todas.map((r) => [r.conversa.id, r]));
+  const resultadosContatos = contatos.map((c) => porContato.get(c.id)).filter((r): r is ConversaResumo => !!r);
+  const resultadosMensagens = mensagens.map((mensagem) => {
+    const resumo = porConversa.get(mensagem.conversa_id);
+    return resumo ? { resumo, mensagem: mapMensagem(mensagem) } : null;
+  }).filter((r): r is { resumo: ConversaResumo; mensagem: Mensagem } => !!r);
+  return { contatos: resultadosContatos, mensagens: resultadosMensagens };
+}
+
+export async function agendarMensagem(conversaId: string, autorId: string, texto: string, enviarEm: string) {
+  const criada = await uma(supabase.from("atendimento_mensagens_agendadas").insert({
+    conversa_id: conversaId, autor_id: autorId, texto, enviar_em: new Date(enviarEm).toISOString(), status: "pendente",
+  }).select("*").single());
+  if (!criada) throw new Error("Não foi possível agendar a mensagem.");
+  return criada as MensagemAgendada;
+}
+
+export async function listRespostasRapidas() {
+  return (await linhas(supabase.from("atendimento_respostas_rapidas").select("*").eq("ativo", true).order("atalho").limit(200)))
+    .map((r): RespostaRapida => ({ ...r }));
+}
+export async function salvarRespostaRapida(r: RespostaRapida, idAntigo?: string) {
+  const id = idAntigo ?? r.id;
+  const resultado = id
+    ? await supabase.from("atendimento_respostas_rapidas").update({ atalho: r.atalho, texto: r.texto, ativo: r.ativo }).eq("id", id)
+    : await supabase.from("atendimento_respostas_rapidas").insert({ atalho: r.atalho, texto: r.texto, ativo: true });
+  erro(resultado.error);
+  return true;
+}
+export async function excluirRespostaRapida(id: string) {
+  const { error } = await supabase.from("atendimento_respostas_rapidas").delete().eq("id", id);
+  erro(error);
+  return true;
+}
+
+function numeroConfig(config: Map<string, Json>, chave: string, padrao: number) {
+  const valor = config.get(chave);
+  return typeof valor === "number" ? valor : padrao;
+}
+function objetoConfig(config: Map<string, Json>, chave: string) {
+  const valor = config.get(chave);
+  return valor && typeof valor === "object" && !Array.isArray(valor) ? valor : {};
+}
+
+export async function getAdmin() {
+  const [atendentesRows, conexoesRows, conversas, horariosRows, feriadosRows, conhecimentoRows, fluxosRows,
+    etapasRows, pesquisasRows, perguntasRows, respostasRows, configRows] = await Promise.all([
+    linhas(supabase.from("atendimento_atendentes").select("*").order("nome").limit(500)),
+    linhas(supabase.from("atendimento_conexoes").select("*").order("nome").limit(100)),
+    listConversas(),
+    linhas(supabase.from("atendimento_horario_comercial").select("*").order("dia_semana").limit(7)),
+    linhas(supabase.from("atendimento_feriados").select("*").order("data").limit(200)),
+    linhas(supabase.from("atendimento_conhecimento").select("*").order("assunto").limit(500)),
+    linhas(supabase.from("atendimento_fluxos").select("*").order("nome").limit(100)),
+    linhas(supabase.from("atendimento_fluxo_etapas").select("*").order("ordem").limit(500)),
+    linhas(supabase.from("atendimento_pesquisas").select("*").order("nome").limit(20)),
+    linhas(supabase.from("atendimento_pesquisa_perguntas").select("*").order("ordem").limit(200)),
+    linhas(supabase.from("atendimento_pesquisa_respostas").select("*").order("respondida_em", { ascending: false }).limit(1000)),
+    linhas(supabase.from("atendimento_config").select("*").order("chave").limit(100)),
+  ]);
+  const atendentes = atendentesRows.map(mapAtendente);
+  const config = new Map(configRows.map((c) => [c.chave, c.valor]));
+  const fora = objetoConfig(config, "fora_do_horario");
+  const vipConfig = objetoConfig(config, "vip_criterio");
+  const perguntas = perguntasRows.map((p): PesquisaPergunta => ({ ...p, tipo: p.tipo as TipoPergunta }));
+  const perguntaPorId = new Map(perguntas.map((p) => [p.id, p]));
+  const atendimentoIds = [...new Set(respostasRows.map((r) => r.atendimento_id))];
+  const atendimentosRespostas = atendimentoIds.length ? await linhas(supabase.from("atendimento_atendimentos").select("*").in("id", atendimentoIds).limit(1000)) : [];
+  const atendimentoPorId = new Map(atendimentosRespostas.map((a) => [a.id, a]));
+  const grupos = new Map<string, Row<"atendimento_pesquisa_respostas">[]>();
+  respostasRows.forEach((r) => grupos.set(r.atendimento_id, [...grupos.get(r.atendimento_id) ?? [], r]));
+  const respostasPesquisa: PesquisaResposta[] = [...grupos.entries()].map(([atendimentoId, respostas]) => {
+    const atendimento = atendimentoPorId.get(atendimentoId);
+    const nota = respostas.find((r) => r.nota !== null)?.nota ?? 0;
+    const compra = respostas.find((r) => perguntaPorId.get(r.pergunta_id)?.tipo === "sim_nao" && perguntaPorId.get(r.pergunta_id)?.texto.toLowerCase().includes("compra"));
+    const comprou = atendimento?.comprou ?? (compra?.resposta?.toLowerCase() === "sim");
+    const escolhas = respostas.filter((r) => perguntaPorId.get(r.pergunta_id)?.tipo === "escolha" && r.resposta);
+    const motivo = escolhas.find((r) => perguntaPorId.get(r.pergunta_id)?.texto.toLowerCase().includes(comprou ? "influenciou" : "impediu"))?.resposta ?? escolhas[0]?.resposta ?? "-";
+    const comentario = respostas.find((r) => perguntaPorId.get(r.pergunta_id)?.tipo === "texto" && r.resposta)?.resposta ?? null;
+    return { id: atendimentoId, conversa_id: atendimento?.conversa_id ?? "", atendente_id: respostas[0]?.atendente_id ?? atendimento?.atendente_id ?? null, nota, comprou, motivo, comentario };
+  });
+  const fluxos: Fluxo[] = fluxosRows.map((f) => ({
+    ...f,
+    etapas: etapasRows.filter((e) => e.fluxo_id === f.id).map((e): FluxoEtapa => ({
+      id: e.id, ordem: e.ordem, espera_horas: e.esperar_minutos / 60, mensagem: e.mensagem, so_em_horario_comercial: e.so_em_horario_comercial,
+    })),
+  }));
+  const pesquisa = pesquisasRows[0];
+  return {
+    atendentes: atendentes.map((a) => ({ ...a, abertas: conversas.filter((c) => c.conversa.atendente_id === a.id && c.conversa.status !== "finalizado").length })),
+    conexoes: conexoesRows.map(mapConexao),
+    horarios: horariosRows as HorarioComercial[],
+    feriados: feriadosRows as Feriado[],
+    conhecimento: conhecimentoRows.map((k): Conhecimento => ({ ...k, status: k.status as Conhecimento["status"], modo: k.modo as Conhecimento["modo"] })),
+    fluxos,
+    pesquisas: pesquisasRows as Pesquisa[],
+    perguntas,
+    respostasPesquisa,
+    vip: { pedidosMin: typeof vipConfig["pedidos_minimos"] === "number" ? vipConfig["pedidos_minimos"] : 3, gastoMin: typeof vipConfig["gasto_minimo"] === "number" ? vipConfig["gasto_minimo"] : 0 },
+    config: {
+      foraHorario: { ativo: fora["ativa"] !== false, mensagem: typeof fora["mensagem"] === "string" ? fora["mensagem"] : "" },
+      aguardandoCliente: {
+        lembreteDias: numeroConfig(config, "aguardando_cliente_lembrete_dias", 2),
+        lembreteMensagem: "Oi, {nome_cliente}, tudo bem? Conseguiu verificar?",
+        finalizarDias: numeroConfig(config, "aguardando_cliente_finalizar_dias", 7),
+      },
+      alertaHoras: numeroConfig(config, "alerta_sem_resposta_horas", 3),
+      prazoEnvioDias: numeroConfig(config, "prazo_envio_dias_uteis", 3),
+      pesquisaHorasApos: pesquisa ? pesquisa.enviar_apos_minutos / 60 : 2,
+      roteamento: { menosAbertas: true, mesmaAtendente: true, redistribuirAusente: true, numeroFixo: true },
+    },
   };
-  db.mensagens.push(nova);
-  const c = db.conversas.find((x) => x.id === conversaId);
-  if (c && !nota) {
-    c.ultima_mensagem_em = nova.enviada_em; c.ultima_mensagem_direcao = "atendente"; c.aguardando_resposta_desde = null;
-    if (c.status === "novo") c.status = "em_atendimento";
-    if (!c.atendente_id) c.atendente_id = autor.id;
+}
+
+export async function salvarConfig(chave: string, valor: NonNullable<Json>) {
+  const { error } = await supabase.from("atendimento_config").upsert({ chave, valor });
+  erro(error);
+}
+export async function salvarHorarioComercial(h: HorarioComercial) {
+  const { error } = await supabase.from("atendimento_horario_comercial").upsert(h);
+  erro(error);
+}
+export async function adicionarFeriado(data: string) {
+  const { error } = await supabase.from("atendimento_feriados").insert({ data });
+  erro(error);
+}
+export async function removerFeriado(data: string) {
+  const { error } = await supabase.from("atendimento_feriados").delete().eq("data", data);
+  erro(error);
+}
+export async function atualizarConhecimento(id: string, patch: Partial<{ status: Conhecimento["status"]; modo: Conhecimento["modo"] }>) {
+  const { error } = await supabase.from("atendimento_conhecimento").update({ ...patch, atualizado_em: new Date().toISOString() }).eq("id", id);
+  erro(error);
+  return true;
+}
+export async function salvarFluxoAtivo(id: string, ativo: boolean) {
+  const { error } = await supabase.from("atendimento_fluxos").update({ ativo }).eq("id", id);
+  erro(error);
+}
+export async function criarFluxo(nome: string, gatilho: string) {
+  const { error } = await supabase.from("atendimento_fluxos").insert({ nome, gatilho, ativo: true });
+  erro(error);
+}
+export async function adicionarEtapaFluxo(fluxoId: string, ordem: number, esperarMinutos: number, mensagem: string) {
+  const { error } = await supabase.from("atendimento_fluxo_etapas").insert({ fluxo_id: fluxoId, ordem, esperar_minutos: esperarMinutos, mensagem });
+  erro(error);
+}
+export async function criarPesquisa() {
+  const { error } = await supabase.from("atendimento_pesquisas").insert({ nome: "Pesquisa de satisfação", ativa: true, enviar_apos_minutos: 120 });
+  erro(error);
+}
+export async function salvarPesquisa(id: string, patch: { ativa?: boolean; enviar_apos_minutos?: number }) {
+  const { error } = await supabase.from("atendimento_pesquisas").update(patch).eq("id", id);
+  erro(error);
+}
+export async function adicionarPerguntaPesquisa(pesquisaId: string, ordem: number, texto: string) {
+  const { error } = await supabase.from("atendimento_pesquisa_perguntas").insert({ pesquisa_id: pesquisaId, ordem, texto, tipo: "texto" });
+  erro(error);
+}
+
+function inicioPeriodo(periodo: string) {
+  const agora = new Date();
+  if (periodo === "hoje") {
+    const partes = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(agora);
+    return new Date(`${partes}T00:00:00-03:00`);
   }
-  delete db.sugestoesIA[conversaId];
-  return espera(nova);
+  const inicio = new Date(agora);
+  inicio.setUTCDate(inicio.getUTCDate() - (periodo === "7d" ? 6 : 29));
+  return inicio;
+}
+const media = (valores: number[]) => valores.length ? Math.round(valores.reduce((a, b) => a + b, 0) / valores.length) : 0;
+function emHorarioComercial(iso: string, horarios: HorarioComercial[], feriados: Feriado[]) {
+  const data = new Date(iso);
+  const diaData = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(data);
+  if (feriados.some((f) => f.data === diaData)) return false;
+  const semana = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const diaSemana = semana.indexOf(new Intl.DateTimeFormat("en-US", { timeZone: "America/Sao_Paulo", weekday: "short" }).format(data));
+  const horario = horarios.find((h) => h.dia_semana === diaSemana);
+  if (!horario?.abre || !horario.fecha) return false;
+  const hm = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit", hour12: false }).format(data);
+  return hm >= horario.abre.slice(0, 5) && hm < horario.fecha.slice(0, 5);
 }
 
-export function finalizarConversa(conversaId: string, comprou: boolean, valor: number | null) {
-  const c = db.conversas.find((x) => x.id === conversaId);
-  if (c) { c.status = "finalizado"; c.aguardando_resposta_desde = null; }
-  db.atendimentos.push({ id: `at${Date.now()}`, conversa_id: conversaId, atendente_id: c?.atendente_id ?? null, iniciado_em: minutosAtras(120),
-    primeira_resposta_em: minutosAtras(110), finalizado_em: new Date(AGORA).toISOString(), finalizado_automatico: false, resolvido_pela_ia: false,
-    comprou, valor_venda: valor, resumo: comprou ? `Venda concluída${valor ? ` de R$ ${valor.toFixed(2)}` : ""}.` : "Atendimento finalizado sem venda." });
-  const tags = db.conversaMarcacoes[conversaId] ?? [];
-  db.conversaMarcacoes[conversaId] = [...new Set([...tags, "t6", ...(comprou ? ["t3"] : [])])];
-  return espera(true);
-}
-
-export function transferirConversa(conversaId: string, atendenteId: string) {
-  const c = db.conversas.find((x) => x.id === conversaId);
-  if (c) c.atendente_id = atendenteId;
-  return espera(true);
-}
-
-export function transferirEmMassa(de: string, para: string) {
-  let n = 0;
-  db.conversas.forEach((c) => { if (c.atendente_id === de && c.status !== "finalizado") { c.atendente_id = para; n++; } });
-  return espera(n);
-}
-
-export function alternarMarcacao(conversaId: string, marcacaoId: string) {
-  const atual = db.conversaMarcacoes[conversaId] ?? [];
-  db.conversaMarcacoes[conversaId] = atual.includes(marcacaoId) ? atual.filter((x) => x !== marcacaoId) : [...atual, marcacaoId];
-  return espera(true);
-}
-
-export function buscar(q: string, atendenteId?: string) {
-  const t = q.trim().toLowerCase();
-  if (t.length < 2) return espera({ contatos: [] as ConversaResumo[], mensagens: [] as { resumo: ConversaResumo; mensagem: Mensagem }[] });
-  const permitidas = db.conversas.filter((c) => !atendenteId || c.atendente_id === atendenteId);
-  const contatos: ConversaResumo[] = [];
-  const mensagens: { resumo: ConversaResumo; mensagem: Mensagem }[] = [];
-  for (const c of permitidas) {
-    const r = resumo(c.id);
-    if (!r) continue;
-    const pedidos = (db.shopify[r.contato.id]?.ultimos ?? []).map((p) => p.numero.toLowerCase());
-    const campos = [r.contato.nome, r.contato.telefone ?? "", r.contato.telefone?.replace(/\D/g, "") ?? "", r.contato.instagram_usuario ?? "", ...pedidos];
-    if (campos.some((f) => f.toLowerCase().includes(t))) contatos.push(r);
-    db.mensagens.filter((mm) => mm.conversa_id === c.id && `${mm.texto ?? ""} ${mm.transcricao ?? ""}`.toLowerCase().includes(t))
-      .forEach((mensagem) => mensagens.push({ resumo: r, mensagem }));
-  }
-  return espera({ contatos, mensagens });
-}
-
-export function kpisDoDia() {
-  const hoje = db.conversas;
-  const respondidas = hoje.filter((c) => c.ultima_mensagem_direcao !== "cliente").length;
-  return espera({ tempoMedioResposta: 14, mediaHorarioComercial: 9, novasHoje: 7, respondidas, semResposta: hoje.filter((c) => c.ultima_mensagem_direcao === "cliente" && c.status !== "finalizado").length });
-}
-
-export const listRespostasRapidas = () => espera(db.respostasRapidas);
-export function salvarRespostaRapida(r: RespostaRapida, atalhoAntigo?: string) {
-  const i = db.respostasRapidas.findIndex((x) => x.atalho === (atalhoAntigo ?? r.atalho));
-  if (i >= 0) db.respostasRapidas[i] = r; else db.respostasRapidas.push(r);
-  return espera(true);
-}
-export function excluirRespostaRapida(atalho: string) {
-  const i = db.respostasRapidas.findIndex((x) => x.atalho === atalho);
-  if (i >= 0) db.respostasRapidas.splice(i, 1);
-  return espera(true);
-}
-
-export function getAdmin() {
-  const abertasPor = (id: string) => db.conversas.filter((c) => c.atendente_id === id && c.status !== "finalizado").length;
-  return espera({
-    atendentes: db.atendentes.map((a) => ({ ...a, abertas: abertasPor(a.id) })),
-    conexoes: db.conexoes, horarios: db.horarios, feriados: db.feriados, conhecimento: db.conhecimento, fluxos: db.fluxos,
-    perguntas: db.perguntas, respostasPesquisa: db.respostasPesquisa, vip: db.vipCriterio, config: db.config,
+export async function getRelatorio(f: { atendenteId: string; canal: Canal | "todos"; periodo: string }) {
+  const inicio = inicioPeriodo(f.periodo);
+  const fim = new Date();
+  const [atendimentosRows, mensagensRows, atendentes, conversasRows, horarios, feriados, alertaConfig] = await Promise.all([
+    linhas(supabase.from("atendimento_atendimentos").select("*").gte("iniciado_em", inicio.toISOString()).lte("iniciado_em", fim.toISOString()).limit(5000)),
+    linhas(supabase.from("atendimento_mensagens").select("*").gte("enviada_em", inicio.toISOString()).lte("enviada_em", fim.toISOString()).order("enviada_em").limit(10000)),
+    listAtendentes(),
+    linhas(supabase.from("atendimento_conversas").select("*, conexao:atendimento_conexoes(canal)").limit(5000)),
+    linhas(supabase.from("atendimento_horario_comercial").select("*").limit(7)),
+    linhas(supabase.from("atendimento_feriados").select("*").limit(200)),
+    uma(supabase.from("atendimento_config").select("valor").eq("chave", "alerta_sem_resposta_horas").maybeSingle()),
+  ]);
+  const alertaMinutos = (typeof alertaConfig?.valor === "number" ? alertaConfig.valor : 3) * 60;
+  const conversaPorId = new Map(conversasRows.map((c) => [c.id, c]));
+  const permitida = (conversaId: string) => {
+    const c = conversaPorId.get(conversaId);
+    return !!c && (f.canal === "todos" || c.conexao?.canal === f.canal);
+  };
+  const atendimentos = atendimentosRows.filter((a) => permitida(a.conversa_id) && (f.atendenteId === "todos" || a.atendente_id === f.atendenteId));
+  const mensagens = mensagensRows.filter((m) => permitida(m.conversa_id) && (f.atendenteId === "todos" || m.direcao === "cliente" || m.autor_id === f.atendenteId));
+  const atendentesFiltrados = atendentes.filter((a) => f.atendenteId === "todos" || a.id === f.atendenteId);
+  const primeiraPorConversa = new Map<string, string>();
+  mensagensRows.forEach((m) => {
+    if (m.direcao !== "cliente" || !permitida(m.conversa_id)) return;
+    if (f.atendenteId !== "todos" && conversaPorId.get(m.conversa_id)?.atendente_id !== f.atendenteId) return;
+    if (!primeiraPorConversa.has(m.conversa_id)) primeiraPorConversa.set(m.conversa_id, m.enviada_em);
   });
-}
-export function atualizarConhecimento(id: string, patch: Partial<{ status: "pendente" | "aprovado" | "rejeitado"; modo: "sugerir" | "responder_sozinha" }>) {
-  const k = db.conhecimento.find((x) => x.id === id);
-  if (k) Object.assign(k, patch);
-  return espera(true);
+  const candidatosIds = [...primeiraPorConversa.keys()];
+  const anteriores = candidatosIds.length ? await linhas(supabase.from("atendimento_mensagens").select("conversa_id")
+    .in("conversa_id", candidatosIds).eq("direcao", "cliente").lt("enviada_em", inicio.toISOString()).limit(1000)) : [];
+  const jaExistiam = new Set(anteriores.map((m) => m.conversa_id));
+  const novas = [...primeiraPorConversa.entries()].filter(([id]) => !jaExistiam.has(id));
+  const novasSet = new Set(novas.map(([id]) => id));
+  const novasRespondidas = new Set(mensagens.filter((m) => novasSet.has(m.conversa_id) && m.direcao !== "cliente" && !m.nota_interna).map((m) => m.conversa_id));
+  const atendimentoIds = atendimentos.map((a) => a.id);
+  const tags = atendimentoIds.length ? await linhas(supabase.from("atendimento_marcacoes_atendimento")
+    .select("atendimento_id, marcacao:atendimento_marcacoes(nome)").in("atendimento_id", atendimentoIds).limit(5000)) : [];
+  const motivosMap = new Map<string, number>();
+  atendimentos.forEach((a) => {
+    const nomes = tags.filter((t) => t.atendimento_id === a.id).map((t) => t.marcacao?.nome).filter((n): n is string => !!n);
+    (nomes.length ? nomes : ["Sem marcação"]).forEach((n) => motivosMap.set(n, (motivosMap.get(n) ?? 0) + 1));
+  });
+  const respostasPorAtendimento = new Map<string, number>();
+  atendimentos.forEach((a) => {
+    if (a.primeira_resposta_em) respostasPorAtendimento.set(a.id, Math.max(0, Math.round((new Date(a.primeira_resposta_em).getTime() - new Date(a.iniciado_em).getTime()) / 60000)));
+  });
+  const esperas: number[] = [];
+  const blocoCliente = new Map<string, string>();
+  mensagens.forEach((m) => {
+    if (m.nota_interna) return;
+    if (m.direcao === "cliente") {
+      if (!blocoCliente.has(m.conversa_id)) blocoCliente.set(m.conversa_id, m.enviada_em);
+    } else if (blocoCliente.has(m.conversa_id)) {
+      esperas.push(Math.max(0, Math.round((new Date(m.enviada_em).getTime() - new Date(blocoCliente.get(m.conversa_id)!).getTime()) / 60000)));
+      blocoCliente.delete(m.conversa_id);
+    }
+  });
+  const linhasRelatorio = atendentesFiltrados.map((atendente) => {
+    const daPessoa = atendimentos.filter((a) => a.atendente_id === atendente.id);
+    const enviadas = mensagens.filter((m) => m.autor_id === atendente.id && m.direcao === "atendente" && !m.nota_interna);
+    const tempos = daPessoa.map((a) => respostasPorAtendimento.get(a.id)).filter((v): v is number => v !== undefined);
+    const comercial = daPessoa.filter((a) => a.primeira_resposta_em && emHorarioComercial(a.primeira_resposta_em, horarios, feriados)).map((a) => respostasPorAtendimento.get(a.id) ?? 0);
+    const fora = daPessoa.filter((a) => a.primeira_resposta_em && !emHorarioComercial(a.primeira_resposta_em, horarios, feriados)).map((a) => respostasPorAtendimento.get(a.id) ?? 0);
+    const finalizados = daPessoa.filter((a) => a.finalizado_em);
+    const duracoes = finalizados.filter((a) => !a.finalizado_automatico).map((a) => Math.max(0, Math.round((new Date(a.finalizado_em!).getTime() - new Date(a.iniciado_em).getTime()) / 60000)));
+    const vendas = daPessoa.filter((a) => a.comprou);
+    return {
+      atendente, atendimentos: daPessoa.length, mensagens: enviadas.length, primeiraComercial: media(comercial), primeiraFora: media(fora),
+      duracao: media(duracoes), finalizados: finalizados.length, vendas: vendas.length, valor: vendas.reduce((s, a) => s + (a.valor_venda ?? 0), 0),
+      porVenda: vendas.length ? +(daPessoa.length / vendas.length).toFixed(1) : 0,
+      alertas: tempos.filter((t) => t >= alertaMinutos).length, celular: enviadas.filter((m) => m.origem === "celular").length,
+    };
+  });
+  const todasPrimeiras = [...respostasPorAtendimento.values()];
+  const comerciais = atendimentos.filter((a) => a.primeira_resposta_em && emHorarioComercial(a.primeira_resposta_em, horarios, feriados)).map((a) => respostasPorAtendimento.get(a.id) ?? 0);
+  const fora = atendimentos.filter((a) => a.primeira_resposta_em && !emHorarioComercial(a.primeira_resposta_em, horarios, feriados)).map((a) => respostasPorAtendimento.get(a.id) ?? 0);
+  const finalizados = atendimentos.filter((a) => a.finalizado_em && !a.finalizado_automatico);
+  const vendas = atendimentos.filter((a) => a.comprou);
+  const horas = Array.from({ length: 24 }, (_, h) => ({ hora: `${String(h).padStart(2, "0")}h`, conversas: novas.filter(([, iso]) => Number(new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", hour12: false }).format(new Date(iso))) === h).length,
+    fora: novas.some(([, iso]) => Number(new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", hour12: false }).format(new Date(iso))) === h && !emHorarioComercial(iso, horarios, feriados)) }));
+  const esperando = (await listConversas()).filter((r) => r.conversa.aguardando_resposta_desde && r.conversa.status !== "finalizado")
+    .filter((r) => f.canal === "todos" || r.conexao.canal === f.canal)
+    .filter((r) => f.atendenteId === "todos" || r.conversa.atendente_id === f.atendenteId)
+    .map((resumo) => ({ resumo, minutos: Math.max(0, Math.round((Date.now() - new Date(resumo.conversa.aguardando_resposta_desde!).getTime()) / 60000)) }))
+    .sort((a, b) => b.minutos - a.minutos);
+  return {
+    cards: {
+      novas: novas.length, respondidas: novasRespondidas.size, semResposta: novas.length - novasRespondidas.size,
+      primeiraComercial: media(comerciais), primeiraFora: media(fora), esperaMedia: media(esperas),
+      duracaoMedia: media(finalizados.map((a) => Math.max(0, Math.round((new Date(a.finalizado_em!).getTime() - new Date(a.iniciado_em).getTime()) / 60000)))),
+      vendas: vendas.length, valorVendas: vendas.reduce((s, a) => s + (a.valor_venda ?? 0), 0),
+      porVenda: vendas.length ? +(atendimentos.length / vendas.length).toFixed(1) : 0,
+      ia: atendimentos.filter((a) => a.resolvido_pela_ia).length,
+    },
+    linhas: linhasRelatorio,
+    horas,
+    esperando,
+    motivos: [...motivosMap.entries()].map(([motivo, total]) => ({ motivo, total })).sort((a, b) => b.total - a.total),
+    tempoMedioResposta: media(todasPrimeiras),
+  };
 }
 
-export function getRelatorio(f: { atendenteId: string; canal: Canal | "todos"; periodo: string }) {
-  const fator = f.periodo === "hoje" ? 1 : f.periodo === "7d" ? 6.4 : 26;
-  const n = (v: number) => Math.round(v * fator);
-  const lista = db.atendentes.filter((a) => f.atendenteId === "todos" || a.id === f.atendenteId);
-  const linhas = lista.map((a, i) => {
-    const vendas = n([2, 3, 4, 1][i] ?? 1);
-    const atend = n([6, 11, 9, 4][i] ?? 3);
-    return { atendente: a, atendimentos: atend, mensagens: atend * 7, primeiraComercial: [6, 11, 8, 15][i] ?? 10, primeiraFora: [38, 52, 41, 70][i] ?? 45,
-      duracao: [42, 55, 37, 61][i] ?? 45, finalizados: Math.max(atend - 1, 0), vendas, valor: vendas * 312.4, porVenda: vendas ? +(atend / vendas).toFixed(1) : 0,
-      alertas: [0, 2, 1, 1][i] ?? 0, celular: n([1, 4, 2, 0][i] ?? 0) };
-  });
-  const soma = (k: "atendimentos" | "vendas" | "valor") => linhas.reduce((s, l) => s + l[k], 0);
-  const horas = Array.from({ length: 24 }, (_, h) => ({ hora: `${String(h).padStart(2, "0")}h`, conversas: n(Math.max(0, Math.round(4 * Math.sin(((h - 6) / 18) * Math.PI)) + (h === 20 || h === 21 ? 2 : 0))), fora: h < 9 || h >= 18 }));
-  const esperando = db.conversas.filter((c) => c.aguardando_resposta_desde && c.status !== "finalizado")
-    .map((c) => ({ resumo: resumo(c.id)!, minutos: diffMin(c.aguardando_resposta_desde!) })).sort((a, b) => b.minutos - a.minutos);
-  return espera({
-    cards: { novas: n(7), respondidas: n(5), semResposta: n(2), primeiraComercial: 9, primeiraFora: 47, esperaMedia: 18, duracaoMedia: 48,
-      vendas: soma("vendas"), valorVendas: soma("valor"), porVenda: soma("vendas") ? +(soma("atendimentos") / soma("vendas")).toFixed(1) : 0, ia: n(1) },
-    linhas, horas, esperando,
-    motivos: [{ motivo: "Dúvida de produto", total: n(9) }, { motivo: "Compra", total: n(7) }, { motivo: "Rastreio", total: n(5) }, { motivo: "Troca", total: n(3) }, { motivo: "Pagamento", total: n(2) }],
-  });
+export async function kpisDoDia() {
+  const r = await getRelatorio({ periodo: "hoje", atendenteId: "todos", canal: "todos" });
+  return { tempoMedioResposta: r.tempoMedioResposta, mediaHorarioComercial: r.cards.primeiraComercial, novasHoje: r.cards.novas, respondidas: r.cards.respondidas, semResposta: r.cards.semResposta };
 }

@@ -8,6 +8,7 @@ import { ClientPanel } from "@/components/atendimento/ClientPanel";
 import { ConversationList } from "@/components/atendimento/ConversationList";
 import { RequireAuth } from "@/lib/auth";
 import { getConversa, kpisDoDia, listAtendentes, listConexoes, listConversas, listMarcacoes, listRespostasRapidas, type Atendente } from "@/lib/data";
+import { useAtendimentoRealtime } from "@/lib/data/useRealtime";
 
 const busca = z.object({
   c: z.string().optional(),
@@ -34,18 +35,18 @@ function Atendimento({ user }: { user: Atendente }) {
   const { c, f, n } = Route.useSearch();
   const navigate = Route.useNavigate();
   const admin = user.papel === "admin";
-  const atendenteId = admin ? undefined : user.id;
   const conexaoId = n === "todos" ? undefined : n;
+  useAtendimentoRealtime();
   const { data: conexoes = [] } = useQuery({ queryKey: ["conexoes"], queryFn: listConexoes });
   const { data: atendentes = [] } = useQuery({ queryKey: ["atendentes"], queryFn: listAtendentes });
   const { data: marcacoes = [] } = useQuery({ queryKey: ["marcacoes"], queryFn: listMarcacoes });
   const { data: respostas = [] } = useQuery({ queryKey: ["respostas"], queryFn: listRespostasRapidas });
   const { data: kpis } = useQuery({ queryKey: ["kpis"], queryFn: kpisDoDia, enabled: admin });
-  const { data: lista = [] } = useQuery({
-    queryKey: ["conversas", atendenteId ?? "todas", conexaoId ?? "todos"],
-    queryFn: () => listConversas({ ...(atendenteId ? { atendenteId } : {}), ...(conexaoId ? { conexaoId } : {}) }),
+  const { data: lista = [], isLoading: carregandoLista, error: erroLista } = useQuery({
+    queryKey: ["conversas", user.id, conexaoId ?? "todos"],
+    queryFn: () => listConversas({ ...(conexaoId ? { conexaoId } : {}) }),
   });
-  const { data: detalhe } = useQuery({ queryKey: ["conversa", c], queryFn: () => getConversa(c ?? ""), enabled: !!c });
+  const { data: detalhe, isLoading: carregandoDetalhe, error: erroDetalhe } = useQuery({ queryKey: ["conversa", c], queryFn: () => getConversa(c ?? ""), enabled: !!c });
   const instagram = conexoes.find((x) => x.canal === "instagram");
 
   return (
@@ -75,12 +76,15 @@ function Atendimento({ user }: { user: Atendente }) {
       </AppHeader>
       <div className="flex min-h-0 flex-1">
         <ConversationList lista={lista} filtro={f} onFiltro={(nf) => void navigate({ search: (p) => ({ ...p, f: nf }) })}
-          selecionada={c} onSelecionar={(id) => void navigate({ search: (p) => ({ ...p, c: id }) })} atendenteId={atendenteId} />
+          selecionada={c} onSelecionar={(id) => void navigate({ search: (p) => ({ ...p, c: id }) })} atendenteId={admin ? undefined : user.id} carregando={carregandoLista} />
+        {(erroLista || erroDetalhe) && <div role="alert" className="absolute bottom-4 left-1/2 z-20 rounded-lg bg-destructive px-4 py-2 text-sm text-destructive-foreground shadow-lg">{erroDetalhe?.message ?? erroLista?.message}</div>}
         {detalhe ? (
           <>
             <ChatPanel d={detalhe} user={user} atendentes={atendentes} marcacoes={marcacoes} respostas={respostas} />
-            <ClientPanel d={detalhe} marcacoes={marcacoes} />
+            <ClientPanel d={detalhe} marcacoes={marcacoes} autorId={user.id} />
           </>
+        ) : carregandoDetalhe ? (
+          <div className="flex flex-1 items-center justify-center bg-chat text-sm text-muted-foreground">Carregando conversa...</div>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-chat text-center text-muted-foreground">
             <MessagesSquare className="size-12 text-primary/40" />
