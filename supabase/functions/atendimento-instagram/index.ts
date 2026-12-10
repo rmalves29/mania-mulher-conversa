@@ -188,7 +188,12 @@ async function callback(url: URL) {
     const form = new URLSearchParams({ client_id: APP_ID, client_secret: APP_SECRET, grant_type: "authorization_code", redirect_uri: REDIRECT, code: code.replace(/#_$/, "") });
     const curto = await fetch("https://api.instagram.com/oauth/access_token", { method: "POST", body: form }).then((r) => r.json());
     const tk = curto?.access_token || curto?.data?.[0]?.access_token;
-    if (!tk) throw new Error(`troca do código (redirect ${REDIRECT}, env ${SUPABASE_URL}): ${JSON.stringify(curto).slice(0, 200)}`);
+    if (!tk) {
+      // Diagnóstico sem expor o segredo: impressão digital (igual à do painel de Secrets) e se a Meta aceita o par ID + segredo.
+      const dig = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(APP_SECRET)))).map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 8);
+      const teste = await fetch(`https://graph.facebook.com/oauth/access_token?client_id=${APP_ID}&client_secret=${encodeURIComponent(APP_SECRET)}&grant_type=client_credentials`).then((r) => r.json()).catch(() => ({}));
+      throw new Error(`troca do código (segredo ${dig}…, par ID+segredo ${teste?.access_token ? "aceito" : "recusado: " + JSON.stringify(teste?.error?.message || teste).slice(0, 120)}): ${JSON.stringify(curto).slice(0, 200)}`);
+    }
     const longo = await fetch(`https://graph.instagram.com/access_token?grant_type=ig_exchange_token&client_secret=${encodeURIComponent(APP_SECRET)}&access_token=${encodeURIComponent(tk)}`).then((r) => r.json());
     const token = longo?.access_token || tk;
     const eu = await graph("/me?fields=user_id,username,name,profile_picture_url", token);
