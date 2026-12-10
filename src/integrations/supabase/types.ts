@@ -1711,7 +1711,16 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      atendimento_eh_admin: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
+      }
+      atendimento_eh_equipe: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
+      }
+      atendimento_meu_id: { Args: Record<PropertyKey, never>; Returns: string }
+      atendimento_vejo_conversa: { Args: { c: string }; Returns: boolean }
     }
     Enums: {
       item_action: "trocar" | "devolver"
