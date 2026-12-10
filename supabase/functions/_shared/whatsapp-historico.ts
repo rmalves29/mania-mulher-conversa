@@ -51,6 +51,9 @@ async function maisAntigaDoChat(db: SupabaseClient, conexaoId: string, number: s
 
 /** Trata um evento "history" vindo do webhook. */
 export async function processarHistorico(db: SupabaseClient, p: any, conexaoId: string, token: string) {
+  // Importação pausada pelo administrador: ignora lotes e não pede mais histórico.
+  const { data: pausa } = await db.from("atendimento_integracoes_tokens").select("chave").eq("chave", `historico_pausado:${conexaoId}`).maybeSingle();
+  if (pausa) return { pausado: true };
   const sub = String(p?.event || "").toLowerCase();
   const mensagens: any[] = Array.isArray(p?.messages) ? p.messages : Array.isArray(p?.data?.messages) ? p.data.messages : [];
 
