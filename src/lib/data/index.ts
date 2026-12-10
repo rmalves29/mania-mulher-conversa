@@ -24,6 +24,22 @@ async function linhas<T>(consulta: PromiseLike<{ data: T[] | null; error: Postgr
   if (error) throw new Error(error.message);
   return data ?? [];
 }
+/** Chama uma função do banco que devolve linhas (as funções novas ainda não estão nos tipos gerados). */
+async function rpcLinhas<T>(nome: string, args: Record<string, unknown>): Promise<T[]> {
+  const { data, error } = await (supabase.rpc.bind(supabase) as unknown as (n: string, a: Record<string, unknown>) => PromiseLike<{ data: T[] | null; error: PostgrestError | null }>)(nome, args);
+  if (error) throw new Error(error.message);
+  return data ?? [];
+}
+/** Busca todas as linhas em páginas de 1000 (o Supabase devolve no máximo 1000 por consulta). */
+async function todas<T>(pagina: (de: number, ate: number) => PromiseLike<{ data: T[] | null; error: PostgrestError | null }>, maximo = 50000): Promise<T[]> {
+  const tudo: T[] = [];
+  for (let de = 0; de < maximo; de += 1000) {
+    const parte = await linhas(pagina(de, de + 999));
+    tudo.push(...parte);
+    if (parte.length < 1000) break;
+  }
+  return tudo;
+}
 async function uma<T>(consulta: PromiseLike<{ data: T; error: PostgrestError | null }>): Promise<T> {
   const { data, error } = await consulta;
   if (error) throw new Error(error.message);
@@ -113,8 +129,9 @@ async function montarResumos(registros: ConversaJoin[]): Promise<ConversaResumo[
   if (!registros.length) return [];
   const ids = registros.map((r) => r.id);
   const [mensagens, atendimentos, alertaConfig] = await Promise.all([
-    linhas(supabase.from("atendimento_mensagens").select("*").in("conversa_id", ids).order("enviada_em", { ascending: false }).limit(5000)),
-    linhas(supabase.from("atendimento_atendimentos").select("*").in("conversa_id", ids).order("iniciado_em", { ascending: false }).limit(5000)),
+    // Só a última mensagem e o último atendimento de cada conversa (funções no banco; não traz o histórico inteiro)
+    rpcLinhas<MensagemRow>("atendimento_ultimas_mensagens", { ids }),
+    rpcLinhas<AtendimentoRow>("atendimento_ultimos_atendimentos", { ids }),
     uma(supabase.from("atendimento_config").select("valor").eq("chave", "alerta_sem_resposta_horas").maybeSingle()),
   ]);
   const alertaHoras = typeof alertaConfig?.valor === "number" ? alertaConfig.valor : 3;
@@ -123,8 +140,11 @@ async function montarResumos(registros: ConversaJoin[]): Promise<ConversaResumo[
   const atendimentoPorConversa = new Map<string, AtendimentoRow>();
   atendimentos.forEach((a) => { if (!atendimentoPorConversa.has(a.conversa_id)) atendimentoPorConversa.set(a.conversa_id, a); });
   const atendimentoIds = [...atendimentoPorConversa.values()].map((a) => a.id);
-  const vinculos = atendimentoIds.length ? await linhas(supabase.from("atendimento_marcacoes_atendimento")
-    .select("atendimento_id, marcacao:atendimento_marcacoes(*)").in("atendimento_id", atendimentoIds).limit(1000)) : [];
+  const vinculos: { atendimento_id: string; marcacao: Row<"atendimento_marcacoes"> | null }[] = [];
+  for (let i = 0; i < atendimentoIds.length; i += 150) {
+    vinculos.push(...await linhas(supabase.from("atendimento_marcacoes_atendimento")
+      .select("atendimento_id, marcacao:atendimento_marcacoes(*)").in("atendimento_id", atendimentoIds.slice(i, i + 150)).limit(1000)));
+  }
   const marcacoesPorAtendimento = new Map<string, Marcacao[]>();
   vinculos.forEach((v) => {
     const atual = marcacoesPorAtendimento.get(v.atendimento_id) ?? [];
@@ -148,7 +168,7 @@ export async function listConversas(opts: { conexaoId?: string } = {}) {
   // Não filtramos por atendente no navegador: a RLS já libera as próprias conversas e as sem dono.
   let consulta = supabase.from("atendimento_conversas").select(`
     *, contato:atendimento_contatos!inner(*), conexao:atendimento_conexoes!inner(*), atendente:atendimento_atendentes(*)
-  `).order("ultima_mensagem_em", { ascending: false, nullsFirst: false }).limit(500);
+  `).order("ultima_mensagem_em", { ascending: false, nullsFirst: false }).limit(1000);
   if (opts.conexaoId) consulta = consulta.eq("conexao_id", opts.conexaoId);
   return montarResumos(await linhas(consulta) as ConversaJoin[]);
 }
@@ -162,7 +182,8 @@ export async function getConversa(id: string) {
   const resumo = (await montarResumos([conversa as ConversaJoin]))[0];
   if (!resumo) return null;
   const [mensagensRows, atendimentosRows, pagamentosRows, agendadasRows] = await Promise.all([
-    linhas(supabase.from("atendimento_mensagens").select("*").eq("conversa_id", id).order("enviada_em").limit(1000)),
+    // As 1000 mais recentes (em ordem de envio depois do reverse)
+    linhas(supabase.from("atendimento_mensagens").select("*").eq("conversa_id", id).order("enviada_em", { ascending: false }).limit(1000)).then((r) => r.reverse()),
     linhas(supabase.from("atendimento_atendimentos").select("*").eq("conversa_id", id).order("iniciado_em", { ascending: false }).limit(100)),
     linhas(supabase.from("atendimento_pagamentos").select("*").eq("conversa_id", id).order("criado_em", { ascending: false }).limit(100)),
     linhas(supabase.from("atendimento_mensagens_agendadas").select("*").eq("conversa_id", id).order("enviar_em").limit(100)),
@@ -549,10 +570,10 @@ export async function getRelatorio(f: { atendenteId: string; canal: Canal | "tod
   const inicio = inicioPeriodo(f.periodo);
   const fim = new Date();
   const [atendimentosRows, mensagensRows, atendentes, conversasRows, horarios, feriados, alertaConfig] = await Promise.all([
-    linhas(supabase.from("atendimento_atendimentos").select("*").gte("iniciado_em", inicio.toISOString()).lte("iniciado_em", fim.toISOString()).limit(5000)),
-    linhas(supabase.from("atendimento_mensagens").select("*").gte("enviada_em", inicio.toISOString()).lte("enviada_em", fim.toISOString()).order("enviada_em").limit(10000)),
+    todas((de, ate) => supabase.from("atendimento_atendimentos").select("*").gte("iniciado_em", inicio.toISOString()).lte("iniciado_em", fim.toISOString()).order("iniciado_em").range(de, ate)),
+    todas((de, ate) => supabase.from("atendimento_mensagens").select("id, conversa_id, direcao, autor_id, origem, tipo, nota_interna, enviada_em").gte("enviada_em", inicio.toISOString()).lte("enviada_em", fim.toISOString()).order("enviada_em").range(de, ate), 200000),
     listAtendentes(),
-    linhas(supabase.from("atendimento_conversas").select("*, conexao:atendimento_conexoes(canal)").limit(5000)),
+    todas((de, ate) => supabase.from("atendimento_conversas").select("*, conexao:atendimento_conexoes(canal)").order("id").range(de, ate)),
     linhas(supabase.from("atendimento_horario_comercial").select("*").limit(7)),
     linhas(supabase.from("atendimento_feriados").select("*").limit(200)),
     uma(supabase.from("atendimento_config").select("valor").eq("chave", "alerta_sem_resposta_horas").maybeSingle()),
@@ -573,15 +594,21 @@ export async function getRelatorio(f: { atendenteId: string; canal: Canal | "tod
     if (!primeiraPorConversa.has(m.conversa_id)) primeiraPorConversa.set(m.conversa_id, m.enviada_em);
   });
   const candidatosIds = [...primeiraPorConversa.keys()];
-  const anteriores = candidatosIds.length ? await linhas(supabase.from("atendimento_mensagens").select("conversa_id")
-    .in("conversa_id", candidatosIds).eq("direcao", "cliente").lt("enviada_em", inicio.toISOString()).limit(1000)) : [];
+  const anteriores: { conversa_id: string }[] = [];
+  for (let i = 0; i < candidatosIds.length; i += 150) {
+    anteriores.push(...await linhas(supabase.from("atendimento_mensagens").select("conversa_id")
+      .in("conversa_id", candidatosIds.slice(i, i + 150)).eq("direcao", "cliente").lt("enviada_em", inicio.toISOString()).limit(1000)));
+  }
   const jaExistiam = new Set(anteriores.map((m) => m.conversa_id));
   const novas = [...primeiraPorConversa.entries()].filter(([id]) => !jaExistiam.has(id));
   const novasSet = new Set(novas.map(([id]) => id));
   const novasRespondidas = new Set(mensagens.filter((m) => novasSet.has(m.conversa_id) && m.direcao !== "cliente" && !m.nota_interna).map((m) => m.conversa_id));
   const atendimentoIds = atendimentos.map((a) => a.id);
-  const tags = atendimentoIds.length ? await linhas(supabase.from("atendimento_marcacoes_atendimento")
-    .select("atendimento_id, marcacao:atendimento_marcacoes(nome)").in("atendimento_id", atendimentoIds).limit(5000)) : [];
+  const tags: { atendimento_id: string; marcacao: { nome: string } | null }[] = [];
+  for (let i = 0; i < atendimentoIds.length; i += 150) {
+    tags.push(...await linhas(supabase.from("atendimento_marcacoes_atendimento")
+      .select("atendimento_id, marcacao:atendimento_marcacoes(nome)").in("atendimento_id", atendimentoIds.slice(i, i + 150)).limit(5000)));
+  }
   const motivosMap = new Map<string, number>();
   atendimentos.forEach((a) => {
     const nomes = tags.filter((t) => t.atendimento_id === a.id).map((t) => t.marcacao?.nome).filter((n): n is string => !!n);
