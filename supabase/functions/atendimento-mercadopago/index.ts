@@ -98,7 +98,10 @@ async function verificarPagamentoMp(paymentId: string) {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   const url = new URL(req.url);
-  const acaoUrl = url.pathname.endsWith("/callback") ? "callback" : url.searchParams.get("acao");
+  let acaoUrl = url.pathname.endsWith("/callback") ? "callback" : url.searchParams.get("acao");
+  // Aviso do Mercado Pago que chega por outro endereço cadastrado no painel deles (ex.: "?acao=callback.&type=...&data.id=...")
+  const temAviso = url.searchParams.has("data.id") || url.searchParams.has("type") || url.searchParams.has("topic");
+  if (temAviso && !url.searchParams.has("code")) acaoUrl = "webhook";
   try {
     // Volta do Mercado Pago depois de autorizar
     if (acaoUrl === "callback") {
@@ -118,7 +121,17 @@ Deno.serve(async (req) => {
       const corpo = await req.json().catch(() => ({}));
       const tipo = corpo?.type || corpo?.topic || url.searchParams.get("type") || url.searchParams.get("topic");
       const id = corpo?.data?.id || url.searchParams.get("data.id") || url.searchParams.get("id");
-      if ((tipo === "payment" || tipo === "payment.updated" || tipo === "payment.created") && id) await verificarPagamentoMp(String(id));
+      try {
+        if (String(tipo || "").startsWith("payment") && id) await verificarPagamentoMp(String(id));
+        else if (String(tipo || "").includes("merchant_order") && id) {
+          // Pedido do Mercado Pago: confere cada pagamento dele
+          const mo = await mp(`/merchant_orders/${id}`);
+          for (const pg of mo?.payments || []) if (pg?.id) await verificarPagamentoMp(String(pg.id));
+        }
+      } catch (e) {
+        // Pagamento que não é deste sistema (ex.: outro app na mesma conta): só registra, sem erro para o Mercado Pago
+        console.warn("[mercadopago] aviso", tipo, id, e instanceof Error ? e.message : e);
+      }
       return json({ ok: true });
     }
 
