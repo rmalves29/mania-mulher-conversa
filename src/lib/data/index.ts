@@ -69,13 +69,13 @@ async function chamarFuncao<T>(nome: string, body: Record<string, unknown>): Pro
   if (data?.error) throw new Error(data.error);
   return data as T;
 }
-export async function shopifyCliente(contatoId: string): Promise<ClienteShopify | null> {
+export async function shopifyCliente(contatoId: string): Promise<{ cliente: ClienteShopify | null; erro: string | null }> {
   try {
     const r = await chamarFuncao<{ cliente: ClienteShopify | null }>("atendimento-shopify", { acao: "cliente", contato_id: contatoId });
-    return r.cliente;
+    return { cliente: r.cliente, erro: null };
   } catch (e) {
     console.warn("Shopify indisponível", e);
-    return null;
+    return { cliente: null, erro: e instanceof Error ? e.message : String(e) };
   }
 }
 // Mercado Pago pela função atendimento-mercadopago.
@@ -160,7 +160,7 @@ export async function getConversa(id: string) {
     linhas(supabase.from("atendimento_mensagens_agendadas").select("*").eq("conversa_id", id).order("enviar_em").limit(100)),
   ]);
   const ultimo = atendimentosRows.find((a) => a.finalizado_em);
-  const shopify = await shopifyCliente(resumo.contato.id);
+  const { cliente: shopify, erro: shopifyErro } = await shopifyCliente(resumo.contato.id);
   return {
     ...resumo,
     mensagens: mensagensRows.map(mapMensagem),
@@ -169,7 +169,7 @@ export async function getConversa(id: string) {
     agendadas: agendadasRows.map((m): MensagemAgendada => ({ ...m })),
     // TODO: sugestões automáticas serão ligadas à IA; nenhuma sugestão fictícia é exibida no chat.
     sugestaoIA: null as string | null,
-    shopify,
+    shopify, shopifyErro,
     // TODO: dados do CRM entram quando a base de clientes do CRM estiver preenchida.
     crm: null as CrmCliente | null,
   };

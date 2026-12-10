@@ -149,6 +149,7 @@ Deno.serve(async (req) => {
 
     return json({ error: "Ação desconhecida." }, 400);
   } catch (e) {
+    console.error("[atendimento-shopify]", e instanceof Error ? e.message : e);
     return json({ error: e instanceof Error ? e.message : String(e) }, 500);
   }
 });
