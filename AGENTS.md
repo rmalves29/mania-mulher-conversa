@@ -35,3 +35,4 @@ use the editor.
 - Only Shopify, CRM, Mercado Pago, UAZ API, Instagram and AI demonstrations remain; their sample records live in `src/lib/data/integracoes-demo.ts`. Why: conversations, messages, configuration and reports use real Supabase data.
 - Demo integration timestamps use the fixed reference in `src/lib/data/tempo.ts`; live conversations use the current time. Why: demo rendering stays stable while operational metrics remain real.
 - Authentication uses Supabase Auth email/password plus the matching active `atendimento_atendentes` row; `RequireAuth` gates pages and role `admin` controls /relatorio and /admin. Why: database RLS remains the authorization boundary.
+- Sign-up and password recovery stay on public routes (`/`, `/redefinir-senha`) and never require an attendant row; only the signed-in app is gated. Why: the recovery link must open before any authorization check.

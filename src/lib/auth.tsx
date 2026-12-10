@@ -7,12 +7,39 @@ import { Button } from "@/components/ui/button";
 import type { Atendente } from "./data/types";
 import { getAtendentePorAuthUserId } from "./data";
 
+// O link de redefinição devolvido pelo Supabase aponta para esta rota pública.
+export function enderecoRedefinirSenha() {
+  return `${window.location.origin}/redefinir-senha`;
+}
+
+// Sessão de recuperação em andamento: o evento PASSWORD_RECOVERY pode chegar antes
+// de a página montar, então guardamos a marca fora do React para consulta imediata.
+let recuperacaoDetectada = false;
+export function emRecuperacao() {
+  return recuperacaoDetectada;
+}
+
+export type ResultadoCadastro = "confirmacao" | "entrou" | "ja_existe";
+
+// Com confirmação de e-mail ativa, um cadastro de e-mail já usado devolve o usuário
+// com `identities` vazio e sessão nula: é conta existente, não nova conta.
+export function classificarResultadoCadastro(
+  user: { identities?: unknown[] } | null,
+  session: unknown | null,
+): ResultadoCadastro {
+  if (user && Array.isArray(user.identities) && user.identities.length === 0) return "ja_existe";
+  if (!session) return "confirmacao";
+  return "entrou";
+}
+
 interface AuthCtx {
   user: Atendente | null;
   ready: boolean;
   pendente: boolean;
   entrar: (email: string, senha: string) => Promise<void>;
-  cadastrar: (nome: string, email: string, senha: string) => Promise<"confirmacao" | "entrou">;
+  cadastrar: (nome: string, email: string, senha: string) => Promise<ResultadoCadastro>;
+  esquecerSenha: (email: string) => Promise<void>;
+  redefinirSenha: (senha: string) => Promise<void>;
   sair: () => Promise<void>;
 }
 const Ctx = createContext<AuthCtx>({
@@ -21,6 +48,8 @@ const Ctx = createContext<AuthCtx>({
   pendente: false,
   entrar: async () => {},
   cadastrar: async () => "confirmacao",
+  esquecerSenha: async () => {},
+  redefinirSenha: async () => {},
   sair: async () => {},
 });
 
@@ -57,6 +86,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     });
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") {
+        recuperacaoDetectada = true;
+        return;
+      }
       if (event === "SIGNED_OUT") {
         setUser(null);
         setPendente(false);
@@ -86,12 +119,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       options: { data: { nome: nome.trim() }, emailRedirectTo: window.location.origin },
     });
     if (error) throw error;
-    // Com confirmação de e-mail ativa, o Supabase retorna sessão nula até o link ser aberto.
-    if (!data.session) return "confirmacao";
+    const resultado = classificarResultadoCadastro(data.user, data.session);
+    if (resultado !== "entrou") return resultado;
     if (data.user) await carregarAtendente(data.user.id);
     setReady(true);
     return "entrou";
   }, [carregarAtendente]);
+
+  const esquecerSenha = useCallback(async (email: string) => {
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: enderecoRedefinirSenha(),
+    });
+    if (error) throw error;
+  }, []);
+
+  const redefinirSenha = useCallback(async (senha: string) => {
+    // Sessão de recuperação é isenta de current_password.
+    const { error } = await supabase.auth.updateUser({ password: senha });
+    if (error) throw error;
+    recuperacaoDetectada = false;
+  }, []);
 
   const sair = useCallback(async () => {
     await queryClient.cancelQueries();
@@ -102,7 +149,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void navigate({ to: "/", replace: true });
   }, [navigate, queryClient]);
 
-  return <Ctx.Provider value={{ user, ready, pendente, entrar, cadastrar, sair }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ user, ready, pendente, entrar, cadastrar, esquecerSenha, redefinirSenha, sair }}>{children}</Ctx.Provider>;
 }
 
 export const useAuth = () => useContext(Ctx);
