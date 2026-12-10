@@ -66,7 +66,13 @@ Deno.serve(async (req) => {
 
     const deMim = !!(m?.fromMe ?? m?.fromme ?? m?.key?.fromMe);
     const idExterno = String(m?.messageid || m?.id || m?.key?.id || "");
-    const fone = normalizarFone(chat);
+    // Chats novos do WhatsApp podem vir com identificador "@lid": aí o número real vem em outros campos
+    let fone = normalizarFone(chat);
+    if (chat.endsWith("@lid")) {
+      const chatPn = String(p?.chat?.wa_chatid || "").endsWith("@s.whatsapp.net") ? p.chat.wa_chatid : "";
+      const real = normalizarFone(p?.chat?.phone || chatPn || m?.chatPn || m?.chat_pn || (!(m?.fromMe ?? m?.fromme) && (m?.sender_pn || m?.senderPn || m?.senderPN)) || "");
+      if (real) fone = real;
+    }
     if (!fone) return ok({ ignorado: "sem telefone" });
     const tm = tipoMensagem(m);
     const conteudo = texto(m) || tm.rotulo || "[Mensagem]";

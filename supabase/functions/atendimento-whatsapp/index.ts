@@ -108,11 +108,11 @@ Deno.serve(async (req) => {
       // Traz as conversas recentes (sem grupos) e as últimas mensagens de cada uma.
       const conexaoId = String(body.conexao_id);
       const token = await tokenDa(conexaoId);
-      const limiteChats = Math.min(Number(body.chats) || 60, 150);
+      const limiteChats = Math.min(Number(body.chats) || 100, 200);
       const limiteMsgs = Math.min(Number(body.mensagens) || 30, 100);
       const r = await uaz("/chat/find", { token, body: { operator: "AND", sort: "-wa_lastMsgTimestamp", limit: limiteChats, offset: 0, wa_isGroup: false } });
       const chats = (Array.isArray(r) ? r : r?.chats || r?.data || [])
-        .filter((c: any) => c?.wa_chatid && String(c.wa_chatid).endsWith("@s.whatsapp.net"));
+        .filter((c: any) => c?.wa_chatid && !c.wa_isGroup && !String(c.wa_chatid).endsWith("@g.us") && !String(c.wa_chatid).includes("newsletter") && !String(c.wa_chatid).includes("broadcast"));
       let mensagens = 0;
       const webhook = `${SUPABASE_URL}/functions/v1/atendimento-whatsapp-webhook`;
       for (const c of chats) {
@@ -126,7 +126,7 @@ Deno.serve(async (req) => {
           await fetch(webhook, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ token, EventType: "messages", historico: true, message: { ...msg, chatid: msg.chatid || c.wa_chatid }, chat: { name: c.wa_name || c.name, imagePreview: c.imagePreview || c.image } }),
+            body: JSON.stringify({ token, EventType: "messages", historico: true, message: { ...msg, chatid: msg.chatid || c.wa_chatid }, chat: { name: c.wa_contactName || c.wa_name || c.name, imagePreview: c.imagePreview || c.image, phone: c.phone, wa_chatid: c.wa_chatid } }),
           });
           mensagens++;
         }
