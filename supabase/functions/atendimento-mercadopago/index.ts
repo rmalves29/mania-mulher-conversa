@@ -14,7 +14,7 @@ const json = (body: unknown, status = 200) =>
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const db = createClient(SUPABASE_URL, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 const CLIENT_ID = Deno.env.get("MP_CLIENT_ID") || "";
-const CLIENT_SECRET = Deno.env.get("MP_CLIENT_SECRET") || "";
+const CLIENT_SECRET = Deno.env.get("MP_CLIENT_SECRET") || Deno.env.get("MP_CLIENT_SECRET:") || "";
 const APP_URL = Deno.env.get("ATENDIMENTO_APP_URL") || "https://mania-mulher-conversa.lovable.app";
 const FUNCAO = `${SUPABASE_URL}/functions/v1/atendimento-mercadopago`;
 const REDIRECT = `${FUNCAO}?acao=callback`;
