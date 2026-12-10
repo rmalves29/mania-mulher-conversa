@@ -17,7 +17,8 @@ const db = createClient(SUPABASE_URL, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
 const APP_ID = Deno.env.get("INSTAGRAM_APP_ID") || "1372473891086005";
 const APP_SECRET = Deno.env.get("INSTAGRAM_APP_SECRET") || "";
 const SEGREDOS_ASSINATURA = [Deno.env.get("INSTAGRAM_APP_SECRET"), Deno.env.get("META_APP_SECRET")].filter(Boolean) as string[];
-const FUNCAO = `${SUPABASE_URL}/functions/v1/atendimento-instagram`;
+// Endereço público fixo: o retorno do login precisa ser idêntico no pedido e na troca do código.
+const FUNCAO = "https://letaopgwhwniovmwehfm.supabase.co/functions/v1/atendimento-instagram";
 const REDIRECT = `${FUNCAO}/callback`;
 const GRAPH = "https://graph.instagram.com/v21.0";
 const BUCKET = "atendimento-midias";
@@ -187,7 +188,7 @@ async function callback(url: URL) {
     const form = new URLSearchParams({ client_id: APP_ID, client_secret: APP_SECRET, grant_type: "authorization_code", redirect_uri: REDIRECT, code: code.replace(/#_$/, "") });
     const curto = await fetch("https://api.instagram.com/oauth/access_token", { method: "POST", body: form }).then((r) => r.json());
     const tk = curto?.access_token || curto?.data?.[0]?.access_token;
-    if (!tk) throw new Error(`troca do código: ${JSON.stringify(curto).slice(0, 200)}`);
+    if (!tk) throw new Error(`troca do código (redirect ${REDIRECT}, env ${SUPABASE_URL}): ${JSON.stringify(curto).slice(0, 200)}`);
     const longo = await fetch(`https://graph.instagram.com/access_token?grant_type=ig_exchange_token&client_secret=${encodeURIComponent(APP_SECRET)}&access_token=${encodeURIComponent(tk)}`).then((r) => r.json());
     const token = longo?.access_token || tk;
     const eu = await graph("/me?fields=user_id,username,name,profile_picture_url", token);
