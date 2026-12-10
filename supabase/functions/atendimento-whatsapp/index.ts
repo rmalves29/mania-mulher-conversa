@@ -2,6 +2,7 @@
 // Ações: criar, qrcode, status, importar, desconectar (só admin) e enviar (equipe).
 // Os tokens das instâncias ficam em atendimento_conexoes_tokens, que só o servidor lê.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
+import { processarEvento } from "../_shared/whatsapp-processar.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -114,7 +115,6 @@ Deno.serve(async (req) => {
       const chats = (Array.isArray(r) ? r : r?.chats || r?.data || [])
         .filter((c: any) => c?.wa_chatid && !c.wa_isGroup && !String(c.wa_chatid).endsWith("@g.us") && !String(c.wa_chatid).includes("newsletter") && !String(c.wa_chatid).includes("broadcast"));
       let mensagens = 0;
-      const webhook = `${SUPABASE_URL}/functions/v1/atendimento-whatsapp-webhook`;
       for (const c of chats) {
         let lista: any[] = [];
         try {
@@ -123,12 +123,13 @@ Deno.serve(async (req) => {
         } catch { continue; }
         lista.sort((a: any, b: any) => Number(a.messageTimestamp || 0) - Number(b.messageTimestamp || 0));
         for (const msg of lista) {
-          await fetch(webhook, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ token, EventType: "messages", historico: true, message: { ...msg, chatid: msg.chatid || c.wa_chatid }, chat: { name: c.wa_contactName || c.wa_name || c.name, imagePreview: c.imagePreview || c.image, phone: c.phone, wa_chatid: c.wa_chatid } }),
-          });
-          mensagens++;
+          try {
+            await processarEvento(db, {
+              EventType: "messages", historico: true, message: { ...msg, chatid: msg.chatid || c.wa_chatid },
+              chat: { name: c.wa_contactName || c.wa_name || c.name, imagePreview: c.imagePreview || c.image, phone: c.phone, wa_chatid: c.wa_chatid },
+            }, conexaoId);
+            mensagens++;
+          } catch (e) { console.error("[importar]", e); }
         }
       }
       await db.from("atendimento_conexoes").update({ historico_importado_em: new Date().toISOString() }).eq("id", conexaoId);
