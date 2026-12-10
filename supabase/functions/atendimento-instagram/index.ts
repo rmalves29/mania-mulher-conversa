@@ -132,6 +132,16 @@ async function gravar(conexao: { id: string; atendente_fixo_id: string | null },
     }).select("*").single();
     if (error) throw error;
     contato = novo;
+  } else if (!contato.foto_url) {
+    // Contato antigo sem foto: tenta trazer foto e nome do perfil
+    const pf = await perfil(m.igsid, token);
+    if (pf.foto || (pf.nome && pf.nome !== contato.nome)) {
+      await db.from("atendimento_contatos").update({
+        foto_url: pf.foto || contato.foto_url, foto_atualizada_em: pf.foto ? new Date().toISOString() : contato.foto_atualizada_em,
+        nome: pf.nome || contato.nome,
+      }).eq("id", contato.id);
+      contato.foto_url = pf.foto || contato.foto_url;
+    }
   }
 
   // Conversa
