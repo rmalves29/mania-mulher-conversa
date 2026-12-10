@@ -109,10 +109,14 @@ Deno.serve(async (req) => {
       // Traz as conversas recentes (sem grupos) e as últimas mensagens de cada uma.
       const conexaoId = String(body.conexao_id);
       const token = await tokenDa(conexaoId);
-      const limiteChats = Math.min(Number(body.chats) || 100, 200);
+      // Em lotes, para caber no tempo da função: a tela chama de novo com o próximo "offset".
+      const offset = Math.max(Number(body.offset) || 0, 0);
+      const lote = Math.min(Number(body.lote) || 8, 20);
+      const maxChats = Math.min(Number(body.max) || 150, 300);
       const limiteMsgs = Math.min(Number(body.mensagens) || 30, 100);
-      const r = await uaz("/chat/find", { token, body: { operator: "AND", sort: "-wa_lastMsgTimestamp", limit: limiteChats, offset: 0, wa_isGroup: false } });
-      const chats = (Array.isArray(r) ? r : r?.chats || r?.data || [])
+      const r = await uaz("/chat/find", { token, body: { operator: "AND", sort: "-wa_lastMsgTimestamp", limit: lote, offset, wa_isGroup: false } });
+      const brutos = Array.isArray(r) ? r : r?.chats || r?.data || [];
+      const chats = brutos
         .filter((c: any) => c?.wa_chatid && !c.wa_isGroup && !String(c.wa_chatid).endsWith("@g.us") && !String(c.wa_chatid).includes("newsletter") && !String(c.wa_chatid).includes("broadcast"));
       let mensagens = 0;
       for (const c of chats) {
@@ -132,8 +136,9 @@ Deno.serve(async (req) => {
           } catch (e) { console.error("[importar]", e); }
         }
       }
-      await db.from("atendimento_conexoes").update({ historico_importado_em: new Date().toISOString() }).eq("id", conexaoId);
-      return json({ conversas: chats.length, mensagens });
+      const proximo = brutos.length < lote || offset + lote >= maxChats ? null : offset + lote;
+      if (proximo === null) await db.from("atendimento_conexoes").update({ historico_importado_em: new Date().toISOString() }).eq("id", conexaoId);
+      return json({ conversas: chats.length, mensagens, proximo });
     }
 
     if (acao === "desconectar") {

@@ -95,8 +95,15 @@ export async function processarEvento(db: SupabaseClient, p: any, conexaoId: str
       const { data: nova, error } = await db.from("atendimento_conversas").insert({
         contato_id: contato.id, conexao_id: conexao.id, atendente_id: await atendenteParaNovaConversa(conexao), status: "novo",
       }).select("*").single();
-      if (error) throw error;
-      conversa = nova;
+      if (error && error.code === "23505") {
+        // outra chamada criou a mesma conversa ao mesmo tempo: usa a que já existe
+        const { data: existente } = await db.from("atendimento_conversas").select("*").eq("contato_id", contato.id).eq("conexao_id", conexao.id).single();
+        conversa = existente;
+      } else if (error) {
+        throw error;
+      } else {
+        conversa = nova;
+      }
     }
 
     // Mensagem (sem duplicar)

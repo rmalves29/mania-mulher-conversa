@@ -155,9 +155,19 @@ function Conexoes({ d }: { d: D }) {
   const importar = async (id: string) => {
     setImportando(id);
     try {
-      const r = await whatsapp<{ conversas: number; mensagens: number }>("importar", { conexao_id: id });
-      toast.success(`${r.conversas} conversas e ${r.mensagens} mensagens importadas`);
-      void qc.invalidateQueries();
+      let offset: number | null = 0;
+      let conversas = 0;
+      let mensagens = 0;
+      const aviso = toast.loading("Importando conversas…");
+      while (offset !== null) {
+        const r: { conversas: number; mensagens: number; proximo: number | null } = await whatsapp("importar", { conexao_id: id, offset });
+        conversas += r.conversas;
+        mensagens += r.mensagens;
+        offset = r.proximo;
+        toast.loading(`Importando conversas… ${conversas} até agora`, { id: aviso });
+        void qc.invalidateQueries();
+      }
+      toast.success(`${conversas} conversas e ${mensagens} mensagens importadas`, { id: aviso });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Não foi possível importar as conversas.");
     } finally {
