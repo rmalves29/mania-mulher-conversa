@@ -14,6 +14,12 @@ const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SE
 const VERSAO = "2025-01";
 
 async function loja() {
+  // Token próprio do atendimento (segredo SHOPIFY_ADMIN_TOKEN) tem prioridade sobre o de store_settings.
+  const proprio = Deno.env.get("SHOPIFY_ADMIN_TOKEN");
+  if (proprio) {
+    const dom = (Deno.env.get("SHOPIFY_STORE_DOMAIN") || "azmr41-w0.myshopify.com").replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    return { dominio: dom, token: proprio, handle: dom.replace(/\.myshopify\.com$/, "") };
+  }
   const { data } = await db.from("store_settings").select("shopify_store_domain, shopify_admin_access_token")
     .not("shopify_admin_access_token", "is", null).not("shopify_store_domain", "is", null).limit(1).maybeSingle();
   if (!data) throw new Error("Shopify não configurada.");

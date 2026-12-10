@@ -1,4 +1,4 @@
-import { statusShopify } from "@/lib/data";
+import { instagram, statusShopify } from "@/lib/data";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -37,7 +37,6 @@ export const Route = createFileRoute("/admin")({
 
 const DIAS = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
 
-// TODO: conectar o Instagram (falta o segredo do app do Instagram e decidir o webhook do app compartilhado).
 function Admin() {
   const { data, isLoading, error } = useQuery({ queryKey: ["admin"], queryFn: getAdmin });
   if (!data) return <div className="min-h-screen bg-background"><AppHeader /><main className="p-6">{error ? <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">{error.message}</p> : <p className="text-sm text-muted-foreground">{isLoading ? "Carregando configurações..." : "Nenhuma configuração encontrada."}</p>}</main></div>;
@@ -53,7 +52,7 @@ function Admin() {
             {data.conexoes.filter((c) => c.canal === "instagram").map((c) => (
               <div key={c.id} className="flex items-center gap-2 rounded-lg border p-2.5 text-sm"><CanalSelo canal="instagram" />{c.identificador}<Status ok={c.status === "conectado"} /></div>
             ))}
-            <Button variant="outline" className="mt-3 w-full" onClick={() => toast("Você será levado ao Facebook para autorizar o Instagram")}><Instagram />Conectar Instagram</Button>
+            <InstagramAcoes temConexao={data.conexoes.some((c) => c.canal === "instagram")} conexoes={data.conexoes.filter((c) => c.canal === "instagram").map((c) => c.id)} />
           </Bloco>
           <Integracoes />
           <MercadoPago />
@@ -601,5 +600,54 @@ function Integracoes() {
         <Status ok={false} />
       </div>
     </Bloco>
+  );
+}
+
+// Instagram: login do Instagram (OAuth) pela função atendimento-instagram; os directs chegam pelo webhook do Cartzy, que repassa.
+function InstagramAcoes({ temConexao, conexoes }: { temConexao: boolean; conexoes: string[] }) {
+  const qc = useQueryClient();
+  const [indo, setIndo] = useState(false);
+  const [importando, setImportando] = useState(false);
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search).get("ig");
+    if (p === "conectado") toast.success("Instagram conectado. Clique em Importar conversas para trazer os directs.");
+    if (p === "erro") toast.error("Não foi possível conectar o Instagram. Tente de novo.");
+  }, []);
+  const conectar = async () => {
+    setIndo(true);
+    try {
+      const r = await instagram<{ url: string }>("auth_url");
+      window.location.href = r.url;
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Não foi possível abrir o login do Instagram.");
+      setIndo(false);
+    }
+  };
+  const importar = async () => {
+    setImportando(true);
+    const aviso = toast.loading("Importando directs…");
+    try {
+      let conversas = 0, mensagens = 0;
+      for (const id of conexoes) {
+        let proxima: string | null = null;
+        do {
+          const r: { conversas: number; mensagens: number; proxima: string | null } = await instagram("importar", { conexao_id: id, proxima });
+          conversas += r.conversas; mensagens += r.mensagens; proxima = r.proxima;
+          toast.loading(`Importando directs… ${conversas} conversas`, { id: aviso });
+          void qc.invalidateQueries();
+        } while (proxima);
+      }
+      toast.success(`${conversas} conversas e ${mensagens} mensagens do Instagram importadas`, { id: aviso });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Não foi possível importar os directs.", { id: aviso });
+    } finally {
+      setImportando(false);
+    }
+  };
+  return (
+    <div className="mt-3 grid gap-2">
+      {temConexao && <Button variant="outline" className="w-full" disabled={importando} onClick={() => void importar()}>{importando ? "Importando…" : "Importar conversas"}</Button>}
+      <Button variant="outline" className="w-full" disabled={indo} onClick={() => void conectar()}><Instagram />{indo ? "Abrindo o Instagram…" : temConexao ? "Reconectar Instagram" : "Conectar Instagram"}</Button>
+    </div>
   );
 }

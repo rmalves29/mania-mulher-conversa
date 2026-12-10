@@ -240,17 +240,24 @@ export async function enviarMensagem(conversaId: string, autor: Atendente, texto
   if (!nota && tipo === "texto") {
     const conv = await uma(supabase.from("atendimento_conversas").select("conexao:atendimento_conexoes(canal)").eq("id", conversaId).single());
     const canal = (conv as { conexao: { canal: string } | null } | null)?.conexao?.canal;
-    if (canal === "whatsapp") {
-      try {
-        await whatsapp("enviar", { mensagem_id: nova.id });
-      } catch (e) {
-        throw new Error(`A mensagem ficou salva, mas não saiu pelo WhatsApp: ${e instanceof Error ? e.message : String(e)}`);
-      }
-    }
-    // TODO: envio pelo Instagram entra com a integração da Meta.
+    await enviarPeloCanal(canal, nova.id, "A mensagem");
   }
   if (!nota) await aposEnviar(conversaId, autor, enviadaEm);
   return mapMensagem(nova);
+}
+
+export async function instagram<T = Record<string, unknown>>(acao: "auth_url" | "importar" | "enviar", params: Record<string, unknown> = {}): Promise<T> {
+  return chamarFuncao<T>("atendimento-instagram", { acao, ...params });
+}
+
+async function enviarPeloCanal(canal: string | undefined, mensagemId: string, oque: string) {
+  if (canal !== "whatsapp" && canal !== "instagram") return;
+  try {
+    if (canal === "whatsapp") await whatsapp("enviar", { mensagem_id: mensagemId });
+    else await instagram("enviar", { mensagem_id: mensagemId });
+  } catch (e) {
+    throw new Error(`${oque} ficou salvo, mas não saiu pelo ${canal === "whatsapp" ? "WhatsApp" : "Instagram"}: ${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 
 async function aposEnviar(conversaId: string, autor: Atendente, enviadaEm: string) {
@@ -281,13 +288,7 @@ export async function enviarMidia(conversaId: string, autor: Atendente, arquivo:
   }).select("*").single());
   if (!nova) throw new Error("Não foi possível gravar a mensagem.");
   const conv = await uma(supabase.from("atendimento_conversas").select("conexao:atendimento_conexoes(canal)").eq("id", conversaId).single());
-  if ((conv as { conexao: { canal: string } | null } | null)?.conexao?.canal === "whatsapp") {
-    try {
-      await whatsapp("enviar", { mensagem_id: nova.id });
-    } catch (e) {
-      throw new Error(`O arquivo ficou salvo, mas não saiu pelo WhatsApp: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  }
+  await enviarPeloCanal((conv as { conexao: { canal: string } | null } | null)?.conexao?.canal, nova.id, "O arquivo");
   await aposEnviar(conversaId, autor, enviadaEm);
   return mapMensagem(nova);
 }
