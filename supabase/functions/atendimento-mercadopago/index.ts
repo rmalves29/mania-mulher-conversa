@@ -1,6 +1,6 @@
 // Mercado Pago do atendimento: conexão em um clique (OAuth), links de pagamento e aviso de pagamento.
 // Ações (POST, com login): status, auth_url (admin), criar_link {conversa_id, valor, descricao}, conferir {pagamento_id}.
-// GET ?acao=callback: volta do Mercado Pago após autorizar. POST ?acao=webhook: aviso de pagamento.
+// GET /callback: volta do Mercado Pago após autorizar. POST ?acao=webhook: aviso de pagamento.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 
 const cors = {
@@ -17,7 +17,9 @@ const CLIENT_ID = Deno.env.get("MP_CLIENT_ID") || "";
 const CLIENT_SECRET = Deno.env.get("MP_CLIENT_SECRET") || Deno.env.get("MP_CLIENT_SECRET:") || "";
 const APP_URL = Deno.env.get("ATENDIMENTO_APP_URL") || "https://mania-mulher-conversa.lovable.app";
 const FUNCAO = `${SUPABASE_URL}/functions/v1/atendimento-mercadopago`;
-const REDIRECT = `${FUNCAO}?acao=callback`;
+const REDIRECT = `${FUNCAO}/callback`;
+// Se a conta do Mercado Pago for a mesma dona do aplicativo, basta o Access Token de produção dela.
+const ACCESS_TOKEN_FIXO = Deno.env.get("MP_ACCESS_TOKEN") || "";
 
 async function segredo(chave: string) {
   const { data } = await db.from("atendimento_integracoes_tokens").select("valor").eq("chave", chave).maybeSingle();
@@ -41,6 +43,7 @@ async function trocarToken(params: Record<string, string>) {
 }
 
 async function tokenMp() {
+  if (ACCESS_TOKEN_FIXO) return ACCESS_TOKEN_FIXO;
   let conta = await segredo("mercadopago");
   if (!conta?.access_token) throw new Error("Mercado Pago não conectado. Conecte no Admin.");
   if (conta.expira_em && conta.expira_em - Date.now() < 3 * 24 * 3600 * 1000 && conta.refresh_token) {
@@ -95,7 +98,7 @@ async function verificarPagamentoMp(paymentId: string) {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   const url = new URL(req.url);
-  const acaoUrl = url.searchParams.get("acao");
+  const acaoUrl = url.pathname.endsWith("/callback") ? "callback" : url.searchParams.get("acao");
   try {
     // Volta do Mercado Pago depois de autorizar
     if (acaoUrl === "callback") {
@@ -129,7 +132,7 @@ Deno.serve(async (req) => {
 
     if (body.acao === "status") {
       const conta = await segredo("mercadopago");
-      return json({ conectado: !!conta?.access_token, user_id: conta?.user_id ?? null });
+      return json({ conectado: !!ACCESS_TOKEN_FIXO || !!conta?.access_token, user_id: conta?.user_id ?? null });
     }
 
     if (body.acao === "auth_url") {
