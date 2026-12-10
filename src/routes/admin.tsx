@@ -174,6 +174,19 @@ function Conexoes({ d }: { d: D }) {
       setImportando(null);
     }
   };
+  // Número conectado que ainda não teve o histórico importado: importa sozinho ao abrir o admin (no máximo 1x a cada 30 min).
+  useEffect(() => {
+    const pendente = d.conexoes.find((c) => c.canal === "whatsapp" && c.status === "conectado" && !c.historico_importado_em);
+    if (!pendente || importando) return;
+    const chave = `historico-${pendente.id}`;
+    try {
+      const ultima = Number(localStorage.getItem(chave) || 0);
+      if (Date.now() - ultima < 30 * 60 * 1000) return;
+      localStorage.setItem(chave, String(Date.now()));
+    } catch { /* sem armazenamento local: importa mesmo assim */ }
+    void importar(pendente.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [d.conexoes]);
   const reconectar = async (id: string) => {
     setAberto(true); setConexaoId(id); setConectado(false); setQrcode(null);
     await novoQr(id);

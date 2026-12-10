@@ -21,6 +21,7 @@ export interface Conexao {
   identificador: string;
   status: "conectado" | "desconectado" | "aguardando_qr";
   atendente_fixo_id: string | null;
+  historico_importado_em?: string | null;
 }
 export interface Contato {
   id: string;
