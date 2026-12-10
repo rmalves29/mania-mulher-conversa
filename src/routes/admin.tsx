@@ -1,3 +1,4 @@
+import { statusShopify } from "@/lib/data";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -36,7 +37,7 @@ export const Route = createFileRoute("/admin")({
 
 const DIAS = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
 
-// TODO: conectar o Instagram pelo OAuth do Facebook; o botão atual é demonstrativo.
+// TODO: conectar o Instagram (falta o segredo do app do Instagram e decidir o webhook do app compartilhado).
 function Admin() {
   const { data, isLoading, error } = useQuery({ queryKey: ["admin"], queryFn: getAdmin });
   if (!data) return <div className="min-h-screen bg-background"><AppHeader /><main className="p-6">{error ? <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">{error.message}</p> : <p className="text-sm text-muted-foreground">{isLoading ? "Carregando configurações..." : "Nenhuma configuração encontrada."}</p>}</main></div>;
@@ -54,13 +55,7 @@ function Admin() {
             ))}
             <Button variant="outline" className="mt-3 w-full" onClick={() => toast("Você será levado ao Facebook para autorizar o Instagram")}><Instagram />Conectar Instagram</Button>
           </Bloco>
-          <Bloco icon={Link2} titulo="Integrações">
-            {[["Shopify", "Integração pendente"], ["CRM Mania de Mulher", "Integração pendente"]].map(([n, s]) => (
-              <div key={String(n)} className="mb-2 flex items-center justify-between rounded-lg border p-2.5 text-sm">
-                <div><div className="font-medium">{n}</div><div className="text-xs text-muted-foreground">{s}</div></div><span className="text-xs text-muted-foreground">Demonstração</span>
-              </div>
-            ))}
-          </Bloco>
+          <Integracoes />
           <MercadoPago />
           <Horario d={data} />
           <ForaHorario d={data} />
@@ -583,6 +578,27 @@ function Equipe({ d }: { d: D }) {
       <Button size="sm" className="mt-2 w-full" disabled={!de || !para || !user} onClick={async () => { if (!user) return; try { const n = await transferirEmMassa(de, para, user.id); void qc.invalidateQueries(); toast.success(`${n} conversas transferidas`); } catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível transferir."); } }}>Transferir conversas abertas</Button>
       <div className="mt-3 space-y-2">
         {regras.map(([t, v]) => <label key={t} className="flex items-center justify-between gap-2 text-sm"><span>{t}</span><Switch checked={v} disabled /></label>)}
+      </div>
+    </Bloco>
+  );
+}
+
+function Integracoes() {
+  const shop = useQuery({ queryKey: ["shopify-status"], queryFn: statusShopify, retry: false, staleTime: 60 * 1000 });
+  return (
+    <Bloco icon={Link2} titulo="Integrações">
+      <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border p-2.5 text-sm">
+        <div className="min-w-0">
+          <div className="font-medium">Shopify</div>
+          <div className="truncate text-xs text-muted-foreground">
+            {shop.isLoading ? "Verificando..." : shop.data ? `${shop.data.loja} · ${shop.data.dominio}` : shop.error instanceof Error ? shop.error.message : "Sem resposta"}
+          </div>
+        </div>
+        <Status ok={!!shop.data} />
+      </div>
+      <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border p-2.5 text-sm">
+        <div><div className="font-medium">CRM Mania de Mulher</div><div className="text-xs text-muted-foreground">O CRM fica em outro banco de dados; falta liberar o acesso a ele.</div></div>
+        <Status ok={false} />
       </div>
     </Bloco>
   );

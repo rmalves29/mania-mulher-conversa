@@ -6,7 +6,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
-  agendarMensagem, alternarMarcacao, enviarMensagem, enviarMidia, finalizarConversa, linkMidia, mercadoPago, transferirConversa,
+  agendarMensagem, alternarMarcacao, enviarMensagem, enviarMidia, finalizarConversa, linkMidia, produtosShopify, mercadoPago, transferirConversa,
   type Atendente, type Marcacao, type Mensagem, type RespostaRapida,
 } from "@/lib/data";
 import { brl, dataCurta, diffMin, hora } from "@/lib/data/tempo";
@@ -20,13 +20,6 @@ import type { getConversa } from "@/lib/data";
 
 export type Detalhe = NonNullable<Awaited<ReturnType<typeof getConversa>>>;
 
-// TODO: buscar o catálogo real da Shopify quando a integração for conectada.
-const PRODUTOS = [
-  { nome: "Vestido Midi Floral", preco: 279.9, url: "https://maniademulher.com.br/products/vestido-midi-floral" },
-  { nome: "Conjunto Alfaiataria Preto", preco: 389.9, url: "https://maniademulher.com.br/products/conjunto-alfaiataria" },
-  { nome: "Saia Plissada Midi", preco: 159.9, url: "https://maniademulher.com.br/products/saia-plissada" },
-  { nome: "Macacão de Linho", preco: 299.9, url: "https://maniademulher.com.br/products/macacao-linho" },
-];
 
 export function ChatPanel({ d, user, atendentes, marcacoes, respostas }: {
   d: Detalhe; user: Atendente; atendentes: Atendente[]; marcacoes: Marcacao[]; respostas: RespostaRapida[];
@@ -386,17 +379,7 @@ function Dialogos({ dialogo, fechar, d, atendentes, atualizar, inserir, autor }:
             } catch (error) { toast.error(error instanceof Error ? error.message : "Não foi possível agendar."); }
           }}>Agendar</Button></DialogFooter>
         </>)}
-        {dialogo === "produto" && (<>
-          <DialogHeader><DialogTitle>Produto da Shopify</DialogTitle></DialogHeader>
-          <div className="space-y-1.5">
-            {PRODUTOS.map((p) => (
-              <button key={p.nome} onClick={() => { inserir(`${p.nome} por ${brl(p.preco)}: ${p.url}`); fechar(); }} className="flex w-full items-center gap-3 rounded-lg border p-2.5 text-left text-sm hover:bg-muted">
-                <span className="flex size-10 items-center justify-center rounded bg-muted"><ImageIcon className="size-4 text-muted-foreground" /></span>
-                <span className="flex-1 font-medium">{p.nome}</span><span>{brl(p.preco)}</span>
-              </button>
-            ))}
-          </div>
-        </>)}
+        {dialogo === "produto" && <Produtos inserir={(t) => { inserir(t); fechar(); }} />}
         {dialogo === "mp" && (<>
           <DialogHeader><DialogTitle>Gerar link Mercado Pago</DialogTitle></DialogHeader>
           <Input placeholder="Valor (R$)" value={valor} onChange={(e) => setValor(e.target.value)} inputMode="decimal" />
@@ -415,4 +398,26 @@ function Dialogos({ dialogo, fechar, d, atendentes, atualizar, inserir, autor }:
       </DialogContent>
     </Dialog>
   );
+}
+
+function Produtos({ inserir }: { inserir: (t: string) => void }) {
+  const [busca, setBusca] = useState("");
+  const [termo, setTermo] = useState("");
+  useEffect(() => { const t = setTimeout(() => setTermo(busca.trim()), 400); return () => clearTimeout(t); }, [busca]);
+  const q = useQuery({ queryKey: ["produtos-shopify", termo], queryFn: () => produtosShopify(termo), staleTime: 5 * 60 * 1000 });
+  return (<>
+    <DialogHeader><DialogTitle>Produto da Shopify</DialogTitle></DialogHeader>
+    <Input autoFocus placeholder="Buscar produto pelo nome" value={busca} onChange={(e) => setBusca(e.target.value)} />
+    <div className="max-h-80 space-y-1.5 overflow-y-auto">
+      {q.isFetching && !q.data && <p className="flex items-center gap-2 p-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />Buscando na Shopify...</p>}
+      {q.isError && <p className="rounded-md bg-destructive/10 p-2 text-sm text-destructive">Shopify não respondeu: {q.error instanceof Error ? q.error.message : "erro"}</p>}
+      {q.data?.length === 0 && <p className="p-2 text-sm text-muted-foreground">Nenhum produto encontrado.</p>}
+      {q.data?.map((p) => (
+        <button key={p.url} onClick={() => inserir(`${p.nome} por ${brl(p.preco)}: ${p.url}`)} className="flex w-full items-center gap-3 rounded-lg border p-2.5 text-left text-sm hover:bg-muted">
+          {p.imagem ? <img src={p.imagem} alt="" className="size-10 rounded object-cover" /> : <span className="flex size-10 items-center justify-center rounded bg-muted"><ImageIcon className="size-4 text-muted-foreground" /></span>}
+          <span className="flex-1"><span className="block font-medium">{p.nome}</span>{p.estoque !== null && <span className="text-xs text-muted-foreground">{p.estoque} em estoque</span>}</span><span>{brl(p.preco)}</span>
+        </button>
+      ))}
+    </div>
+  </>);
 }

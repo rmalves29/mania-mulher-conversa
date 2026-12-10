@@ -82,6 +82,14 @@ export async function shopifyCliente(contatoId: string): Promise<{ cliente: Clie
 export async function mercadoPago<T = Record<string, unknown>>(acao: "status" | "auth_url" | "criar_link" | "conferir", params: Record<string, unknown> = {}): Promise<T> {
   return chamarFuncao<T>("atendimento-mercadopago", { acao, ...params });
 }
+export type ProdutoShopify = { nome: string; preco: number; estoque: number | null; imagem: string | null; url: string };
+export async function produtosShopify(busca: string) {
+  return (await chamarFuncao<{ produtos: ProdutoShopify[] }>("atendimento-shopify", { acao: "produtos", busca })).produtos;
+}
+export async function statusShopify() {
+  return chamarFuncao<{ conectado: boolean; loja: string; dominio: string }>("atendimento-shopify", { acao: "status" });
+}
+
 export async function notaNoPedido(orderId: string, nota: string) {
   return chamarFuncao<{ ok: boolean; nota: string }>("atendimento-shopify", { acao: "nota", order_id: orderId, nota });
 }

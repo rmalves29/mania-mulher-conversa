@@ -1,6 +1,6 @@
 // Dados da Shopify para o painel da cliente: pedidos, total gasto e carrinho aberto.
 // Usa a credencial da loja que já está em store_settings (lida só aqui no servidor).
-// Ações: cliente {contato_id} e nota {order_id, nota}.
+// Ações: status, cliente {contato_id}, produtos {busca} e nota {order_id, nota}.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 
 const cors = {
@@ -86,6 +86,27 @@ Deno.serve(async (req) => {
 
     const body = await req.json().catch(() => ({}));
     const l = await loja();
+
+    if (body.acao === "status") {
+      const r = await gql(l, `{ shop { name primaryDomain { url } } }`, {});
+      if (r.errors?.length) throw new Error(`Shopify: ${JSON.stringify(r.errors).slice(0, 200)}`);
+      return json({ conectado: true, loja: r.data?.shop?.name, dominio: r.data?.shop?.primaryDomain?.url || `https://${l.dominio}` });
+    }
+
+    if (body.acao === "produtos") {
+      const termo = String(body.busca || "").replace(/["\\]/g, " ").trim();
+      const q = ["status:active", termo ? `title:*${termo}*` : ""].filter(Boolean).join(" AND ");
+      const r = await gql(l, `query($q: String!) { products(first: 12, query: $q, sortKey: UPDATED_AT, reverse: true) {
+        nodes { title handle onlineStoreUrl totalInventory featuredImage { url(transform: { maxWidth: 120 }) }
+          priceRangeV2 { minVariantPrice { amount } } } } }`, { q });
+      if (r.errors?.length) throw new Error(`Shopify: ${JSON.stringify(r.errors).slice(0, 200)}`);
+      const { data: sh } = await gql(l, `{ shop { primaryDomain { url } } }`, {});
+      const base = sh?.shop?.primaryDomain?.url || `https://${l.dominio}`;
+      return json({ produtos: (r.data?.products?.nodes || []).map((p: any) => ({
+        nome: p.title, preco: Number(p.priceRangeV2?.minVariantPrice?.amount || 0), estoque: p.totalInventory ?? null,
+        imagem: p.featuredImage?.url || null, url: p.onlineStoreUrl || `${base}/products/${p.handle}`,
+      })) });
+    }
 
     if (body.acao === "cliente") {
       const { data: contato } = await db.from("atendimento_contatos").select("id, telefone, shopify_customer_id").eq("id", String(body.contato_id)).maybeSingle();
