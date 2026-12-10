@@ -15,10 +15,30 @@ const VERSAO = "2025-01";
 
 async function loja() {
   // Token próprio do atendimento (segredo SHOPIFY_ADMIN_TOKEN) tem prioridade sobre o de store_settings.
+  const dom = (Deno.env.get("SHOPIFY_STORE_DOMAIN") || "azmr41-w0.myshopify.com").replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  const handle = dom.replace(/\.myshopify\.com$/, "");
   const proprio = Deno.env.get("SHOPIFY_ADMIN_TOKEN");
-  if (proprio) {
-    const dom = (Deno.env.get("SHOPIFY_STORE_DOMAIN") || "azmr41-w0.myshopify.com").replace(/^https?:\/\//, "").replace(/\/.*$/, "");
-    return { dominio: dom, token: proprio, handle: dom.replace(/\.myshopify\.com$/, "") };
+  if (proprio) return { dominio: dom, token: proprio, handle };
+  // App do Dev Dashboard (desde 2026 a Shopify não cria mais app personalizado com token fixo):
+  // troca Client ID + Client secret por um token que vale 24h (client credentials) e guarda até vencer.
+  const clientId = Deno.env.get("SHOPIFY_CLIENT_ID");
+  const clientSecret = Deno.env.get("SHOPIFY_CLIENT_SECRET");
+  if (clientId && clientSecret) {
+    const { data: guardado } = await db.from("atendimento_integracoes_tokens").select("valor").eq("chave", "shopify").maybeSingle();
+    const g = guardado?.valor as { token?: string; expira_em?: string } | null;
+    if (g?.token && g.expira_em && new Date(g.expira_em).getTime() - Date.now() > 10 * 60 * 1000) return { dominio: dom, token: g.token, handle };
+    const res = await fetch(`https://${dom}/admin/oauth/access_token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "client_credentials", client_id: clientId, client_secret: clientSecret }),
+    });
+    const r = await res.json().catch(() => ({}));
+    if (!res.ok || !r?.access_token) throw new Error(`Shopify recusou o Client ID/Secret (${res.status}): ${JSON.stringify(r).slice(0, 200)}`);
+    await db.from("atendimento_integracoes_tokens").upsert({
+      chave: "shopify", atualizado_em: new Date().toISOString(),
+      valor: { token: r.access_token, expira_em: new Date(Date.now() + Number(r.expires_in || 86399) * 1000).toISOString() },
+    });
+    return { dominio: dom, token: String(r.access_token), handle };
   }
   const { data } = await db.from("store_settings").select("shopify_store_domain, shopify_admin_access_token")
     .not("shopify_admin_access_token", "is", null).not("shopify_store_domain", "is", null).limit(1).maybeSingle();
