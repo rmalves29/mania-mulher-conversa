@@ -28,3 +28,9 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules
+- Backend is an external Supabase project (tables prefixed `atendimento_`); never enable Lovable Cloud or add migrations here. Why: the owner connects their existing DB.
+- All data access goes through `src/lib/data/index.ts` typed functions; components never import `mock.ts` directly (except demo login in `src/lib/auth.tsx`). Why: swap mock for Supabase queries in one place.
+- Demo data uses a fixed reference time (`src/lib/data/tempo.ts` AGORA). Why: avoids SSR/hydration mismatches and Workers module-scope Date issues.
+- Pages are gated client-side via `RequireAuth` (role `admin` for /relatorio and /admin). Why: demo login lives in localStorage until Supabase Auth is wired.

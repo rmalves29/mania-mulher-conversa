@@ -1,0 +1,321 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  ArrowRightLeft, CheckCheck, CheckCircle2, Clock, CreditCard, FileText, Film, Image as ImageIcon, Images, Link2, Mic, Package,
+  Paperclip, Pause, Play, Plus, RefreshCw, Send, Smartphone, Sparkles, Square, Tag, Truck, History,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+import {
+  alternarMarcacao, enviarMensagem, finalizarConversa, transferirConversa,
+  type Atendente, type Marcacao, type Mensagem, type RespostaRapida,
+} from "@/lib/data";
+import { brl, dataCurta, diffMin, hora } from "@/lib/data/tempo";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Input } from "@/components/ui/input";
+import { CanalSelo, Foto, Vip } from "./ui";
+import type { getConversa } from "@/lib/data";
+
+export type Detalhe = NonNullable<Awaited<ReturnType<typeof getConversa>>>;
+
+const PRODUTOS = [
+  { nome: "Vestido Midi Floral", preco: 279.9, url: "https://maniademulher.com.br/products/vestido-midi-floral" },
+  { nome: "Conjunto Alfaiataria Preto", preco: 389.9, url: "https://maniademulher.com.br/products/conjunto-alfaiataria" },
+  { nome: "Saia Plissada Midi", preco: 159.9, url: "https://maniademulher.com.br/products/saia-plissada" },
+  { nome: "Macacão de Linho", preco: 299.9, url: "https://maniademulher.com.br/products/macacao-linho" },
+];
+
+export function ChatPanel({ d, user, atendentes, marcacoes, respostas }: {
+  d: Detalhe; user: Atendente; atendentes: Atendente[]; marcacoes: Marcacao[]; respostas: RespostaRapida[];
+}) {
+  const qc = useQueryClient();
+  const atualizar = () => { void qc.invalidateQueries({ queryKey: ["conversas"] }); void qc.invalidateQueries({ queryKey: ["conversa", d.conversa.id] }); };
+  const [aba, setAba] = useState<"mensagem" | "nota">("mensagem");
+  const [texto, setTexto] = useState("");
+  const [gravando, setGravando] = useState(false);
+  const [dialogo, setDialogo] = useState<null | "transferir" | "finalizar" | "agendar" | "produto" | "mp">(null);
+  const fimRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const nomeCliente = d.contato.nome.split(" ")[0] ?? d.contato.nome;
+  const variaveis = (t: string) => t.replaceAll("{nome_cliente}", nomeCliente).replaceAll("{atendente}", user.nome.split(" ")[0] ?? user.nome);
+
+  useEffect(() => { fimRef.current?.scrollIntoView({ block: "end" }); }, [d.mensagens.length, d.conversa.id]);
+  useEffect(() => { setTexto(""); setAba("mensagem"); }, [d.conversa.id]);
+
+  const enviar = useMutation({
+    mutationFn: (v: { texto: string; nota: boolean; tipo?: Mensagem["tipo"] }) => enviarMensagem(d.conversa.id, user, v.texto, v.nota, v.tipo ?? "texto"),
+    onSuccess: atualizar,
+  });
+  const submeter = () => {
+    const t = texto.trim();
+    if (!t) return;
+    enviar.mutate({ texto: t, nota: aba === "nota" });
+    setTexto("");
+  };
+  const inserir = (t: string) => { setTexto(variaveis(t)); inputRef.current?.focus(); };
+  const resposta = (atalho: string) => respostas.find((r) => r.atalho === atalho)?.texto ?? "";
+  const barra = texto.startsWith("/") && aba === "mensagem";
+  const filtradas = respostas.filter((r) => r.atalho.startsWith(texto.split(" ")[0] ?? ""));
+  const tagsAtuais = new Set(d.marcacoes.map((m) => m.id));
+
+  return (
+    <section className="flex min-w-0 flex-1 flex-col">
+      <div className="flex h-16 shrink-0 items-center gap-3 border-b bg-card px-4">
+        <Foto nome={d.contato.nome} url={d.contato.foto_url} size={40} />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="truncate font-semibold">{d.contato.nome}</span>
+            {d.contato.vip && <Vip />}
+          </div>
+          <div className="flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-xs text-muted-foreground">
+            <CanalSelo canal={d.conexao.canal} />
+            <span>{d.conexao.canal === "whatsapp" ? "WhatsApp" : "Instagram"} · {d.conexao.nome}</span>
+            <span>·</span><span>{d.contato.telefone ?? d.contato.instagram_usuario}</span>
+            <span>·</span><span>Atendente: {d.atendente?.nome ?? "não atribuída"}</span>
+          </div>
+        </div>
+        <Button variant="outline" size="sm" onClick={() => setDialogo("transferir")}><ArrowRightLeft />Transferir</Button>
+        <Popover>
+          <PopoverTrigger asChild><Button variant="outline" size="sm"><Tag />Marcar</Button></PopoverTrigger>
+          <PopoverContent align="end" className="w-60 p-1">
+            {marcacoes.map((m) => (
+              <button key={m.id} onClick={async () => { await alternarMarcacao(d.conversa.id, m.id); atualizar(); }}
+                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-muted">
+                <span className="size-2.5 rounded-full" style={{ backgroundColor: m.cor }} />
+                <span className="flex-1 text-left">{m.nome}</span>
+                {tagsAtuais.has(m.id) && <CheckCircle2 className="size-4 text-primary" />}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+        <Button size="sm" disabled={d.conversa.status === "finalizado"} onClick={() => setDialogo("finalizar")}><CheckCircle2 />Finalizar atendimento</Button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto bg-chat px-[6%] py-4">
+        {d.ultimoAtendimento && (
+          <div className="mx-auto mb-4 max-w-2xl rounded-lg border bg-card p-3 text-sm shadow-xs">
+            <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-primary"><History className="size-3.5" />Resumo do último atendimento · {dataCurta(d.ultimoAtendimento.finalizado_em ?? d.ultimoAtendimento.iniciado_em)}</div>
+            <p className="text-foreground/80">{d.ultimoAtendimento.resumo}</p>
+            {d.ultimoAtendimento.comprou && <p className="mt-1 text-xs font-medium text-success">Comprou{d.ultimoAtendimento.valor_venda ? ` · ${brl(d.ultimoAtendimento.valor_venda)}` : ""}</p>}
+          </div>
+        )}
+        <div className="space-y-1.5">
+          {d.mensagens.map((m, i) => <Bolha key={m.id} m={m} anterior={d.mensagens.slice(0, i)} atendentes={atendentes} />)}
+        </div>
+        {d.sugestaoIA && d.conversa.status !== "finalizado" && (
+          <div className="ml-auto mt-3 max-w-[70%] rounded-lg border border-info/40 bg-info-soft p-3 text-sm">
+            <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-info"><Sparkles className="size-3.5" />Sugestão da IA</div>
+            <p>{d.sugestaoIA}</p>
+            <div className="mt-2 flex justify-end gap-2">
+              <Button size="sm" variant="outline" onClick={() => inserir(d.sugestaoIA ?? "")}>Editar</Button>
+              <Button size="sm" className="bg-info text-primary-foreground hover:bg-info/90" onClick={() => enviar.mutate({ texto: d.sugestaoIA ?? "", nota: false })}><Send />Enviar</Button>
+            </div>
+          </div>
+        )}
+        <div ref={fimRef} />
+      </div>
+
+      <div className="shrink-0 border-t bg-card px-3 pb-2 pt-1.5">
+        <div className="mb-1.5 flex gap-4 text-sm">
+          {(["mensagem", "nota"] as const).map((a) => (
+            <button key={a} onClick={() => setAba(a)} className={cn("border-b-2 pb-1 font-medium", aba === a ? (a === "nota" ? "border-note-border text-foreground" : "border-primary text-primary") : "border-transparent text-muted-foreground")}>
+              {a === "mensagem" ? "Mensagem" : "Nota interna"}
+            </button>
+          ))}
+        </div>
+        <div className="relative flex items-center gap-1.5">
+          {barra && filtradas.length > 0 && (
+            <div className="absolute bottom-12 left-20 right-24 z-10 max-h-64 overflow-y-auto rounded-lg border bg-popover p-1 shadow-lg">
+              <div className="px-2 py-1 text-[11px] font-semibold uppercase text-muted-foreground">Respostas rápidas</div>
+              {filtradas.map((r) => (
+                <button key={r.atalho} onClick={() => inserir(r.texto)} className="block w-full rounded px-2 py-1.5 text-left hover:bg-muted">
+                  <span className="text-sm font-semibold text-primary">{r.atalho}</span>
+                  <span className="ml-2 line-clamp-1 text-xs text-muted-foreground">{r.texto}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <Popover>
+            <PopoverTrigger asChild><button className="rounded-full p-2 text-muted-foreground hover:bg-muted" aria-label="Anexar"><Paperclip className="size-5" /></button></PopoverTrigger>
+            <PopoverContent side="top" align="start" className="w-44 p-1">
+              {[{ i: ImageIcon, n: "Foto", t: "imagem" as const }, { i: Film, n: "Vídeo", t: "video" as const }, { i: FileText, n: "Documento", t: "documento" as const }].map(({ i: I, n, t }) => (
+                <button key={n} onClick={() => { enviar.mutate({ texto: `${n} enviado`, nota: false, tipo: t }); toast.success(`${n} anexado`); }} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-muted"><I className="size-4" />{n}</button>
+              ))}
+            </PopoverContent>
+          </Popover>
+          <button onClick={() => toast("Galeria de mídias da loja aberta")} className="rounded-full p-2 text-muted-foreground hover:bg-muted" aria-label="Galeria"><Images className="size-5" /></button>
+          {gravando ? (
+            <div className="flex h-10 flex-1 items-center gap-2 rounded-lg bg-destructive/10 px-3 text-sm text-destructive">
+              <span className="size-2 animate-pulse rounded-full bg-destructive" />Gravando áudio...
+            </div>
+          ) : (
+            <input ref={inputRef} value={texto} onChange={(e) => setTexto(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") submeter(); }}
+              placeholder={aba === "nota" ? "Escreva uma nota interna (só a equipe vê)" : "Digite uma mensagem ou / para respostas rápidas"}
+              className={cn("h-10 min-w-0 flex-1 rounded-lg px-3 text-sm outline-hidden focus:ring-2 focus:ring-ring/30", aba === "nota" ? "border border-dashed border-note-border bg-note" : "bg-muted")} />
+          )}
+          {texto.trim() && !gravando ? (
+            <button onClick={submeter} className="flex size-10 items-center justify-center rounded-full bg-primary text-primary-foreground" aria-label="Enviar"><Send className="size-4" /></button>
+          ) : (
+            <>
+              <button onClick={() => setDialogo("agendar")} className="rounded-full p-2 text-muted-foreground hover:bg-muted" aria-label="Agendar mensagem"><Clock className="size-5" /></button>
+              <button onClick={() => {
+                if (gravando) { enviar.mutate({ texto: "Áudio gravado pela atendente (transcrição automática).", nota: false, tipo: "audio" }); }
+                setGravando(!gravando);
+              }} className={cn("flex size-10 items-center justify-center rounded-full text-primary-foreground", gravando ? "bg-destructive" : "bg-whatsapp")} aria-label={gravando ? "Parar e enviar áudio" : "Gravar áudio"}>
+                {gravando ? <Square className="size-4" /> : <Mic className="size-5" />}
+              </button>
+            </>
+          )}
+        </div>
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          <Atalho icon={Truck} onClick={() => inserir(resposta("/rastreio"))}>Rastreio</Atalho>
+          <Atalho icon={RefreshCw} onClick={() => inserir(resposta("/troca"))}>Troca</Atalho>
+          <Atalho icon={CreditCard} onClick={() => inserir(resposta("/pix"))}>Pix</Atalho>
+          <Atalho icon={Plus} onClick={() => setDialogo("produto")}>Produto da Shopify</Atalho>
+          <Atalho icon={Link2} onClick={() => setDialogo("mp")}>Link Mercado Pago</Atalho>
+          <Atalho icon={Package} onClick={() => {
+            const p = d.pagamentos[d.pagamentos.length - 1];
+            if (!p) toast("Nenhum pagamento registrado nesta conversa");
+            else if (p.status === "pago") toast.success(`Pagamento de ${brl(p.valor)} confirmado`);
+            else toast.warning(`Pagamento de ${brl(p.valor)} ainda ${p.status}`);
+          }}>Conferir pagamento</Atalho>
+        </div>
+      </div>
+
+      <Dialogos dialogo={dialogo} fechar={() => setDialogo(null)} d={d} atendentes={atendentes} atualizar={atualizar} inserir={inserir} />
+    </section>
+  );
+}
+
+function Atalho({ icon: I, children, onClick }: { icon: typeof Truck; children: string; onClick: () => void }) {
+  return <button onClick={onClick} className="inline-flex items-center gap-1 rounded-md border bg-card px-2 py-1 text-xs font-medium text-foreground/80 hover:bg-muted"><I className="size-3.5" />{children}</button>;
+}
+
+function Bolha({ m, anterior, atendentes }: { m: Mensagem; anterior: Mensagem[]; atendentes: Atendente[] }) {
+  if (m.direcao === "sistema") return <div className="text-center"><span className="rounded-md bg-card px-2 py-1 text-xs text-muted-foreground">{m.texto}</span></div>;
+  const saida = m.direcao !== "cliente";
+  const autor = atendentes.find((a) => a.id === m.autor_id);
+  if (m.nota_interna) {
+    return (
+      <div className="ml-auto max-w-[70%] rounded-lg border border-dashed border-note-border bg-note px-3 py-2 text-sm">
+        <div className="mb-0.5 text-[11px] font-semibold text-foreground/70">Nota interna · {autor?.nome ?? "Equipe"}</div>
+        <p>{m.texto}</p>
+        <div className="mt-0.5 text-right text-[10px] text-muted-foreground">{hora(m.enviada_em)}</div>
+      </div>
+    );
+  }
+  let respondido: number | null = null;
+  if (saida) {
+    const prev = anterior.filter((x) => !x.nota_interna);
+    const ultima = prev[prev.length - 1];
+    if (ultima?.direcao === "cliente") {
+      let i = prev.length - 1;
+      while (i > 0 && prev[i - 1]?.direcao === "cliente") i--;
+      const primeira = prev[i];
+      if (primeira) respondido = diffMin(primeira.enviada_em, m.enviada_em);
+    }
+  }
+  return (
+    <div className={cn("flex flex-col", saida ? "items-end" : "items-start")}>
+      <div className={cn("max-w-[70%] rounded-lg px-3 py-1.5 text-sm shadow-xs", saida ? "rounded-tr-none bg-bubble-out" : "rounded-tl-none bg-bubble-in")}>
+        {m.direcao === "ia" && <div className="mb-0.5 flex items-center gap-1 text-[11px] font-semibold text-info"><Sparkles className="size-3" />Resposta automática da IA</div>}
+        {saida && autor && m.direcao === "atendente" && <div className="mb-0.5 text-[11px] font-semibold text-primary">{autor.nome}</div>}
+        {m.tipo === "audio" && <Audio />}
+        {m.tipo === "imagem" && <div className="mb-1 flex h-40 w-56 items-center justify-center rounded bg-muted text-muted-foreground"><ImageIcon className="size-8" /></div>}
+        {(m.tipo === "video" || m.tipo === "documento") && (
+          <div className="mb-1 flex items-center gap-2 rounded bg-muted px-3 py-2 text-xs">{m.tipo === "video" ? <Film className="size-4" /> : <FileText className="size-4" />}{m.tipo === "video" ? "video.mp4" : "documento.pdf"}</div>
+        )}
+        {m.texto && m.tipo !== "audio" && <p className="whitespace-pre-wrap break-words">{m.texto}</p>}
+        {m.tipo === "audio" && m.transcricao && (
+          <p className="mt-1 border-t border-foreground/10 pt-1 text-xs italic text-foreground/70"><span className="font-semibold not-italic">Transcrição: </span>{m.transcricao}</p>
+        )}
+        <div className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-muted-foreground">
+          {m.origem === "celular" && <span className="mr-1 inline-flex items-center gap-0.5"><Smartphone className="size-3" />enviada pelo celular</span>}
+          {hora(m.enviada_em)}
+          {saida && <CheckCheck className="size-3.5 text-info" />}
+        </div>
+      </div>
+      {respondido !== null && <span className="mt-0.5 text-[10px] text-muted-foreground">Respondido em {respondido} min</span>}
+    </div>
+  );
+}
+
+function Audio() {
+  const [tocando, setTocando] = useState(false);
+  return (
+    <div className="flex w-60 items-center gap-2 py-1">
+      <button onClick={() => setTocando(!tocando)} className="flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground" aria-label={tocando ? "Pausar áudio" : "Tocar áudio"}>
+        {tocando ? <Pause className="size-4" /> : <Play className="size-4" />}
+      </button>
+      <div className="flex h-6 flex-1 items-center gap-0.5">
+        {Array.from({ length: 28 }, (_, i) => <span key={i} className={cn("w-1 rounded-full", tocando && i < 10 ? "bg-primary" : "bg-foreground/25")} style={{ height: `${30 + ((i * 37) % 70)}%` }} />)}
+      </div>
+      <span className="text-[11px] text-muted-foreground">0:14</span>
+    </div>
+  );
+}
+
+function Dialogos({ dialogo, fechar, d, atendentes, atualizar, inserir }: {
+  dialogo: string | null; fechar: () => void; d: Detalhe; atendentes: Atendente[]; atualizar: () => void; inserir: (t: string) => void;
+}) {
+  const [para, setPara] = useState("");
+  const [comprou, setComprou] = useState(false);
+  const [valor, setValor] = useState("");
+  const [quando, setQuando] = useState("2026-12-11T10:00");
+  const [msgAg, setMsgAg] = useState("");
+  return (
+    <Dialog open={dialogo !== null} onOpenChange={(o) => !o && fechar()}>
+      <DialogContent>
+        {dialogo === "transferir" && (<>
+          <DialogHeader><DialogTitle>Transferir conversa</DialogTitle></DialogHeader>
+          <div className="space-y-1.5">
+            {atendentes.filter((a) => a.id !== d.conversa.atendente_id).map((a) => (
+              <button key={a.id} onClick={() => setPara(a.id)} className={cn("flex w-full items-center gap-3 rounded-lg border p-2.5 text-left text-sm", para === a.id ? "border-primary bg-accent" : "hover:bg-muted")}>
+                <span className={cn("size-2 rounded-full", a.online ? "bg-success" : "bg-muted-foreground/40")} />{a.nome}
+                <span className="ml-auto text-xs text-muted-foreground">{a.online ? "Online" : "Ausente"}</span>
+              </button>
+            ))}
+          </div>
+          <DialogFooter><Button disabled={!para} onClick={async () => { await transferirConversa(d.conversa.id, para); atualizar(); toast.success("Conversa transferida"); fechar(); }}>Transferir</Button></DialogFooter>
+        </>)}
+        {dialogo === "finalizar" && (<>
+          <DialogHeader><DialogTitle>Finalizar atendimento</DialogTitle></DialogHeader>
+          <p className="text-sm text-muted-foreground">A pesquisa de satisfação será enviada 2 horas após finalizar.</p>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={comprou} onChange={(e) => setComprou(e.target.checked)} className="size-4 accent-primary" />Cliente comprou</label>
+          {comprou && <Input placeholder="Valor da venda (R$)" value={valor} onChange={(e) => setValor(e.target.value)} inputMode="decimal" />}
+          <DialogFooter><Button onClick={async () => {
+            await finalizarConversa(d.conversa.id, comprou, comprou ? Number(valor.replace(",", ".")) || null : null);
+            atualizar(); toast.success("Atendimento finalizado"); fechar(); setComprou(false); setValor("");
+          }}>Finalizar</Button></DialogFooter>
+        </>)}
+        {dialogo === "agendar" && (<>
+          <DialogHeader><DialogTitle>Agendar mensagem</DialogTitle></DialogHeader>
+          <Input type="datetime-local" value={quando} onChange={(e) => setQuando(e.target.value)} />
+          <textarea value={msgAg} onChange={(e) => setMsgAg(e.target.value)} rows={3} placeholder="Mensagem" className="w-full rounded-md border bg-card p-2 text-sm" />
+          <DialogFooter><Button disabled={!msgAg.trim()} onClick={() => { toast.success(`Mensagem agendada para ${new Date(quando).toLocaleString("pt-BR")}`); setMsgAg(""); fechar(); }}>Agendar</Button></DialogFooter>
+        </>)}
+        {dialogo === "produto" && (<>
+          <DialogHeader><DialogTitle>Produto da Shopify</DialogTitle></DialogHeader>
+          <div className="space-y-1.5">
+            {PRODUTOS.map((p) => (
+              <button key={p.nome} onClick={() => { inserir(`${p.nome} por ${brl(p.preco)}: ${p.url}`); fechar(); }} className="flex w-full items-center gap-3 rounded-lg border p-2.5 text-left text-sm hover:bg-muted">
+                <span className="flex size-10 items-center justify-center rounded bg-muted"><ImageIcon className="size-4 text-muted-foreground" /></span>
+                <span className="flex-1 font-medium">{p.nome}</span><span>{brl(p.preco)}</span>
+              </button>
+            ))}
+          </div>
+        </>)}
+        {dialogo === "mp" && (<>
+          <DialogHeader><DialogTitle>Gerar link Mercado Pago</DialogTitle></DialogHeader>
+          <Input placeholder="Valor (R$)" value={valor} onChange={(e) => setValor(e.target.value)} inputMode="decimal" />
+          <DialogFooter><Button disabled={!valor} onClick={() => {
+            const v = Number(valor.replace(",", ".")) || 0;
+            inserir(`Segue o link para pagamento de ${brl(v)}: https://mpago.la/${d.conversa.id}${Math.round(v)}`); setValor(""); fechar();
+          }}>Gerar link</Button></DialogFooter>
+        </>)}
+      </DialogContent>
+    </Dialog>
+  );
+}
