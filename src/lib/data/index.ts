@@ -78,6 +78,10 @@ export async function shopifyCliente(contatoId: string): Promise<ClienteShopify 
     return null;
   }
 }
+// Mercado Pago pela função atendimento-mercadopago.
+export async function mercadoPago<T = Record<string, unknown>>(acao: "status" | "auth_url" | "criar_link" | "conferir", params: Record<string, unknown> = {}): Promise<T> {
+  return chamarFuncao<T>("atendimento-mercadopago", { acao, ...params });
+}
 export async function notaNoPedido(orderId: string, nota: string) {
   return chamarFuncao<{ ok: boolean; nota: string }>("atendimento-shopify", { acao: "nota", order_id: orderId, nota });
 }

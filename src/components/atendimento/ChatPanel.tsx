@@ -6,7 +6,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
-  agendarMensagem, alternarMarcacao, enviarMensagem, finalizarConversa, transferirConversa,
+  agendarMensagem, alternarMarcacao, enviarMensagem, finalizarConversa, mercadoPago, transferirConversa,
   type Atendente, type Marcacao, type Mensagem, type RespostaRapida,
 } from "@/lib/data";
 import { brl, dataCurta, diffMin, hora } from "@/lib/data/tempo";
@@ -177,11 +177,16 @@ export function ChatPanel({ d, user, atendentes, marcacoes, respostas }: {
           <Atalho icon={CreditCard} onClick={() => inserir(resposta("/pix"))}>Pix</Atalho>
           <Atalho icon={Plus} onClick={() => setDialogo("produto")}>Produto da Shopify</Atalho>
           <Atalho icon={Link2} onClick={() => setDialogo("mp")}>Link Mercado Pago</Atalho>
-          <Atalho icon={Package} onClick={() => {
-            const p = d.pagamentos[d.pagamentos.length - 1];
-            if (!p) toast("Nenhum pagamento registrado nesta conversa");
-            else if (p.status === "pago") toast.success(`Pagamento de ${brl(p.valor)} confirmado`);
-            else toast.warning(`Pagamento de ${brl(p.valor)} ainda ${p.status}`);
+          <Atalho icon={Package} onClick={async () => {
+            const p = d.pagamentos[0];
+            if (!p) { toast("Nenhum pagamento registrado nesta conversa"); return; }
+            if (p.status === "pago") { toast.success(`Pagamento de ${brl(p.valor)} confirmado`); return; }
+            try {
+              const r = await mercadoPago<{ status: string }>("conferir", { pagamento_id: p.id });
+              if (r.status === "pago") toast.success(`Pagamento de ${brl(p.valor)} confirmado`);
+              else toast.warning(`Pagamento de ${brl(p.valor)} ainda ${r.status}`);
+              atualizar();
+            } catch (e) { toast.error(e instanceof Error ? e.message : "Não foi possível conferir o pagamento."); }
           }}>Conferir pagamento</Atalho>
         </div>
       </div>
@@ -265,6 +270,8 @@ function Dialogos({ dialogo, fechar, d, atendentes, atualizar, inserir, autor }:
   const [para, setPara] = useState("");
   const [comprou, setComprou] = useState(false);
   const [valor, setValor] = useState("");
+  const [descMp, setDescMp] = useState("");
+  const [gerandoMp, setGerandoMp] = useState(false);
   const [quando, setQuando] = useState(() => {
     const data = new Date(Date.now() + 24 * 60 * 60 * 1000);
     return new Date(data.getTime() - data.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -321,10 +328,17 @@ function Dialogos({ dialogo, fechar, d, atendentes, atualizar, inserir, autor }:
         {dialogo === "mp" && (<>
           <DialogHeader><DialogTitle>Gerar link Mercado Pago</DialogTitle></DialogHeader>
           <Input placeholder="Valor (R$)" value={valor} onChange={(e) => setValor(e.target.value)} inputMode="decimal" />
-          <DialogFooter><Button disabled={!valor} onClick={() => {
-            const v = Number(valor.replace(",", ".")) || 0;
-            inserir(`Segue o link para pagamento de ${brl(v)}: https://mpago.la/${d.conversa.id}${Math.round(v)}`); setValor(""); fechar();
-          }}>Gerar link</Button></DialogFooter>
+          <Input placeholder="Descrição (opcional), ex.: Vestido midi + brinco" value={descMp} onChange={(e) => setDescMp(e.target.value)} />
+          <DialogFooter><Button disabled={!valor || gerandoMp} onClick={async () => {
+            const v = Number(valor.replace(/\./g, "").replace(",", ".")) || 0;
+            setGerandoMp(true);
+            try {
+              const r = await mercadoPago<{ link: string }>("criar_link", { conversa_id: d.conversa.id, valor: v, descricao: descMp || undefined });
+              inserir(`Segue o link para pagamento de ${brl(v)}: ${r.link}`);
+              setValor(""); setDescMp(""); atualizar(); fechar();
+            } catch (e) { toast.error(e instanceof Error ? e.message : "Não foi possível gerar o link."); }
+            finally { setGerandoMp(false); }
+          }}>{gerandoMp ? "Gerando…" : "Gerar link"}</Button></DialogFooter>
         </>)}
       </DialogContent>
     </Dialog>

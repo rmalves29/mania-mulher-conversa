@@ -16,7 +16,7 @@ import { RequireAuth, useAuth } from "@/lib/auth";
 import {
   adicionarEtapaFluxo, adicionarFeriado, adicionarPerguntaPesquisa, atualizarConhecimento, criarFluxo, criarPesquisa,
   excluirRespostaRapida, getAdmin, listRespostasRapidas, removerFeriado, salvarConfig, salvarFluxoAtivo,
-  salvarHorarioComercial, salvarPesquisa, salvarRespostaRapida, transferirEmMassa, whatsapp, type RespostaRapida,
+  salvarHorarioComercial, salvarPesquisa, salvarRespostaRapida, transferirEmMassa, whatsapp, mercadoPago, type RespostaRapida,
 } from "@/lib/data";
 import { cn } from "@/lib/utils";
 
@@ -227,15 +227,32 @@ function Conexoes({ d }: { d: D }) {
   );
 }
 
-// TODO: conectar OAuth e pagamentos reais do Mercado Pago.
+// Mercado Pago: conexão em um clique (OAuth) pela função atendimento-mercadopago.
 function MercadoPago() {
-  const [ok, setOk] = useState(false);
+  const status = useQuery({ queryKey: ["mp-status"], queryFn: () => mercadoPago<{ conectado: boolean }>("status") });
+  const [indo, setIndo] = useState(false);
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search).get("mp");
+    if (p === "conectado") toast.success("Mercado Pago conectado");
+    if (p === "erro") toast.error("Não foi possível conectar o Mercado Pago. Tente de novo.");
+  }, []);
+  const conectar = async () => {
+    setIndo(true);
+    try {
+      const r = await mercadoPago<{ url: string }>("auth_url");
+      window.location.href = r.url;
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Não foi possível iniciar a conexão.");
+      setIndo(false);
+    }
+  };
   return (
     <Bloco icon={CreditCard} titulo="Mercado Pago">
       <p className="text-sm text-muted-foreground">Gere links de pagamento direto no chat e confirme pagamentos automaticamente.</p>
-      <p className="mt-2 text-xs text-warn">Demonstração: a integração real ainda não está conectada.</p>
-      {ok ? <div className="mt-3 flex items-center rounded-lg border p-2.5 text-sm">Conta Mania de Mulher LTDA<Status ok /></div>
-        : <Button className="mt-3 w-full" onClick={() => { setOk(true); toast.success("Mercado Pago conectado"); }}>Conectar Mercado Pago</Button>}
+      {status.data?.conectado
+        ? <div className="mt-3 flex items-center rounded-lg border p-2.5 text-sm">Conta do Mercado Pago conectada<Status ok /></div>
+        : <Button className="mt-3 w-full" disabled={indo || status.isLoading} onClick={() => void conectar()}>{indo ? "Abrindo o Mercado Pago…" : "Conectar Mercado Pago"}</Button>}
+      {status.data?.conectado && <Button variant="outline" size="sm" className="mt-2 w-full" onClick={() => void conectar()}>Reconectar</Button>}
     </Bloco>
   );
 }
