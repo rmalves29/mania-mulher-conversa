@@ -12,6 +12,7 @@ interface AuthCtx {
   ready: boolean;
   pendente: boolean;
   entrar: (email: string, senha: string) => Promise<void>;
+  cadastrar: (nome: string, email: string, senha: string) => Promise<"confirmacao" | "entrou">;
   sair: () => Promise<void>;
 }
 const Ctx = createContext<AuthCtx>({
@@ -19,6 +20,7 @@ const Ctx = createContext<AuthCtx>({
   ready: false,
   pendente: false,
   entrar: async () => {},
+  cadastrar: async () => "confirmacao",
   sair: async () => {},
 });
 
@@ -77,6 +79,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setReady(true);
   }, [carregarAtendente]);
 
+  const cadastrar = useCallback(async (nome: string, email: string, senha: string) => {
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim(),
+      password: senha,
+      options: { data: { nome: nome.trim() }, emailRedirectTo: window.location.origin },
+    });
+    if (error) throw error;
+    // Com confirmação de e-mail ativa, o Supabase retorna sessão nula até o link ser aberto.
+    if (!data.session) return "confirmacao";
+    if (data.user) await carregarAtendente(data.user.id);
+    setReady(true);
+    return "entrou";
+  }, [carregarAtendente]);
+
   const sair = useCallback(async () => {
     await queryClient.cancelQueries();
     queryClient.clear();
@@ -86,7 +102,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void navigate({ to: "/", replace: true });
   }, [navigate, queryClient]);
 
-  return <Ctx.Provider value={{ user, ready, pendente, entrar, sair }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ user, ready, pendente, entrar, cadastrar, sair }}>{children}</Ctx.Provider>;
 }
 
 export const useAuth = () => useContext(Ctx);
