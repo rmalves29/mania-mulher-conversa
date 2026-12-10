@@ -4,7 +4,7 @@ import {
   ArrowRightLeft, Bell, BrainCircuit, CalendarClock, Clock, Crown, CreditCard, GitBranch, Instagram, Link2, MessageSquareReply,
   MoonStar, Pencil, Plus, QrCode, Smartphone, Star, Trash2, Users, Workflow, Timer,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { AppHeader } from "@/components/AppHeader";
 import { CanalSelo } from "@/components/atendimento/ui";
@@ -16,7 +16,7 @@ import { RequireAuth, useAuth } from "@/lib/auth";
 import {
   adicionarEtapaFluxo, adicionarFeriado, adicionarPerguntaPesquisa, atualizarConhecimento, criarFluxo, criarPesquisa,
   excluirRespostaRapida, getAdmin, listRespostasRapidas, removerFeriado, salvarConfig, salvarFluxoAtivo,
-  salvarHorarioComercial, salvarPesquisa, salvarRespostaRapida, transferirEmMassa, type RespostaRapida,
+  salvarHorarioComercial, salvarPesquisa, salvarRespostaRapida, transferirEmMassa, whatsapp, type RespostaRapida,
 } from "@/lib/data";
 import { cn } from "@/lib/utils";
 
@@ -98,34 +98,112 @@ function Linha({ rotulo, children }: { rotulo: string; children: ReactNode }) {
   return <div className="mt-2 flex items-center justify-between gap-2 text-sm"><span>{rotulo}</span><span className="flex items-center gap-2">{children}</span></div>;
 }
 
-// TODO: criar conexões e QR Code reais pela UAZ API.
+// Conexões reais pela UAZ API: cria a instância, mostra o QR Code e acompanha até conectar.
 function Conexoes({ d }: { d: D }) {
-  const [qr, setQr] = useState(false);
+  const qc = useQueryClient();
+  const [aberto, setAberto] = useState(false);
   const [nome, setNome] = useState("");
+  const [conexaoId, setConexaoId] = useState<string | null>(null);
+  const [qrcode, setQrcode] = useState<string | null>(null);
+  const [carregando, setCarregando] = useState(false);
+  const [conectado, setConectado] = useState(false);
+
+  const fechar = () => { setAberto(false); setNome(""); setConexaoId(null); setQrcode(null); setConectado(false); void qc.invalidateQueries(); };
+
+  const criar = async () => {
+    setCarregando(true);
+    try {
+      const r = await whatsapp<{ conexao_id: string; qrcode: string | null }>("criar", { nome: nome.trim() || "WhatsApp" });
+      setConexaoId(r.conexao_id);
+      setQrcode(r.qrcode);
+      void qc.invalidateQueries();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Não foi possível criar a conexão.");
+    } finally {
+      setCarregando(false);
+    }
+  };
+
+  const novoQr = async (id: string) => {
+    try {
+      const r = await whatsapp<{ qrcode: string | null }>("qrcode", { conexao_id: id });
+      setQrcode(r.qrcode);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Não foi possível gerar o QR Code.");
+    }
+  };
+
+  useEffect(() => {
+    if (!conexaoId || conectado) return;
+    const t = setInterval(async () => {
+      try {
+        const r = await whatsapp<{ conectado: boolean; telefone: string | null; qrcode: string | null }>("status", { conexao_id: conexaoId });
+        if (r.conectado) {
+          setConectado(true);
+          toast.success(`WhatsApp conectado${r.telefone ? `: ${r.telefone}` : ""}`);
+          void qc.invalidateQueries();
+        } else if (r.qrcode) {
+          setQrcode(r.qrcode);
+        }
+      } catch { /* tenta de novo no próximo ciclo */ }
+    }, 4000);
+    return () => clearInterval(t);
+  }, [conexaoId, conectado, qc]);
+
+  const reconectar = async (id: string) => {
+    setAberto(true); setConexaoId(id); setConectado(false); setQrcode(null);
+    await novoQr(id);
+  };
+  const desconectar = async (id: string) => {
+    try { await whatsapp("desconectar", { conexao_id: id }); toast.success("Número desconectado"); void qc.invalidateQueries(); }
+    catch (e) { toast.error(e instanceof Error ? e.message : "Não foi possível desconectar."); }
+  };
+
+  const imagemQr = qrcode ? (qrcode.startsWith("data:") ? qrcode : `data:image/png;base64,${qrcode}`) : null;
+
   return (
-    <Bloco icon={Smartphone} titulo="Números de WhatsApp" acao={<Button size="sm" onClick={() => setQr(true)}><Plus />Criar conexão</Button>}>
+    <Bloco icon={Smartphone} titulo="Números de WhatsApp" acao={<Button size="sm" onClick={() => setAberto(true)}><Plus />Criar conexão</Button>}>
       <div className="space-y-2">
         {!d.conexoes.some((c) => c.canal === "whatsapp") && <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">Nenhum número conectado.</p>}
         {d.conexoes.filter((c) => c.canal === "whatsapp").map((c) => (
-          <div key={c.id} className="flex items-center gap-2 rounded-lg border p-2.5 text-sm">
+          <div key={c.id} className="flex flex-wrap items-center gap-2 rounded-lg border p-2.5 text-sm">
             <CanalSelo canal="whatsapp" />
-            <div><div className="font-medium">{c.nome}</div><div className="text-xs text-muted-foreground">{c.identificador}{c.atendente_fixo_id ? ` · fixo: ${d.atendentes.find((a) => a.id === c.atendente_fixo_id)?.nome ?? ""}` : ""}</div></div>
+            <div><div className="font-medium">{c.nome}</div><div className="text-xs text-muted-foreground">{c.identificador.startsWith("aguardando-") ? "Aguardando leitura do QR Code" : c.identificador}{c.atendente_fixo_id ? ` · fixo: ${d.atendentes.find((a) => a.id === c.atendente_fixo_id)?.nome ?? ""}` : ""}</div></div>
             <Status ok={c.status === "conectado"} />
+            {c.status === "conectado"
+              ? <Button size="sm" variant="outline" onClick={() => void desconectar(c.id)}>Desconectar</Button>
+              : <Button size="sm" variant="outline" onClick={() => void reconectar(c.id)}><QrCode />Ler QR Code</Button>}
           </div>
         ))}
       </div>
-      <Dialog open={qr} onOpenChange={setQr}>
+      <Dialog open={aberto} onOpenChange={(v) => (v ? setAberto(true) : fechar())}>
         <DialogContent>
-          <DialogHeader><DialogTitle>Nova conexão (UAZ API) — demonstração</DialogTitle></DialogHeader>
-          <Input placeholder="Nome da conexão, ex.: Atacado" value={nome} onChange={(e) => setNome(e.target.value)} />
-          <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed p-6">
-            <div className="grid size-40 grid-cols-8 gap-0.5 bg-card p-2">
-              {Array.from({ length: 64 }, (_, i) => <span key={i} className={(i * 7 + (i % 5)) % 3 === 0 ? "bg-foreground" : "bg-transparent"} />)}
+          <DialogHeader><DialogTitle>{conexaoId ? "Leia o QR Code" : "Nova conexão de WhatsApp"}</DialogTitle></DialogHeader>
+          {!conexaoId && (
+            <Input placeholder="Nome da conexão, ex.: Loja 1" value={nome} onChange={(e) => setNome(e.target.value)} />
+          )}
+          {conexaoId && (
+            <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed p-6">
+              {conectado ? (
+                <p className="text-center text-sm font-medium text-success">Número conectado. As conversas começam a entrar no atendimento.</p>
+              ) : imagemQr ? (
+                <img src={imagemQr} alt="QR Code para conectar o WhatsApp" className="size-56" />
+              ) : (
+                <p className="text-sm text-muted-foreground">Gerando QR Code…</p>
+              )}
+              {!conectado && (
+                <>
+                  <p className="text-center text-xs text-muted-foreground">No celular, abra o WhatsApp &gt; Aparelhos conectados &gt; Conectar aparelho e aponte para o QR Code. Ele se atualiza sozinho.</p>
+                  <Button size="sm" variant="outline" onClick={() => void novoQr(conexaoId)}>Gerar novo QR Code</Button>
+                </>
+              )}
             </div>
-            <QrCode className="size-4 text-muted-foreground" />
-            <p className="text-center text-xs text-muted-foreground">No celular, abra o WhatsApp &gt; Aparelhos conectados &gt; Conectar aparelho e aponte para o QR Code.</p>
-          </div>
-          <DialogFooter><Button onClick={() => { toast.success("Aguardando leitura do QR Code"); setQr(false); }}>Concluir</Button></DialogFooter>
+          )}
+          <DialogFooter>
+            {!conexaoId
+              ? <Button onClick={() => void criar()} disabled={carregando}>{carregando ? "Criando…" : "Criar e gerar QR Code"}</Button>
+              : <Button onClick={fechar}>{conectado ? "Concluir" : "Fechar"}</Button>}
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </Bloco>

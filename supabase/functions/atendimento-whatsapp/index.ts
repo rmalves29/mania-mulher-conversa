@@ -1,0 +1,137 @@
+// Conexões de WhatsApp (UAZ API) do sistema de atendimento.
+// Ações: criar, qrcode, status, desconectar (só admin) e enviar (equipe).
+// Os tokens das instâncias ficam em atendimento_conexoes_tokens, que só o servidor lê.
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
+
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
+
+const UAZ_URL = (Deno.env.get("UAZAPI_URL") || "").replace(/\/+$/, "");
+const UAZ_ADMIN = Deno.env.get("UAZAPI_ADMIN_TOKEN") || "";
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
+const db = createClient(SUPABASE_URL, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+
+async function uaz(path: string, init: { method?: string; token?: string; admin?: boolean; body?: unknown }) {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (init.admin) headers.admintoken = UAZ_ADMIN;
+  if (init.token) headers.token = init.token;
+  const res = await fetch(`${UAZ_URL}${path}`, {
+    method: init.method || "POST",
+    headers,
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+  });
+  const text = await res.text();
+  let data: any = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+  if (!res.ok) throw new Error(`UAZ API ${res.status}: ${(text || res.statusText).slice(0, 200)}`);
+  return data;
+}
+
+async function tokenDa(conexaoId: string) {
+  const { data } = await db.from("atendimento_conexoes_tokens").select("uazapi_token").eq("conexao_id", conexaoId).maybeSingle();
+  if (!data?.uazapi_token) throw new Error("Conexão sem token da UAZ API.");
+  return data.uazapi_token as string;
+}
+
+function lerQr(data: any) {
+  const inst = data?.instance || data || {};
+  return { qrcode: inst.qrcode || data?.qrcode || null, status: inst.status || data?.status || null };
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response(null, { headers: cors });
+  try {
+    if (!UAZ_URL || !UAZ_ADMIN) return json({ error: "Faltam os segredos UAZAPI_URL e UAZAPI_ADMIN_TOKEN no Supabase." }, 500);
+
+    // Quem está chamando
+    const jwt = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+    const { data: u } = await db.auth.getUser(jwt);
+    if (!u?.user) return json({ error: "Faça login novamente." }, 401);
+    const { data: eu } = await db.from("atendimento_atendentes").select("id, papel, ativo").eq("auth_user_id", u.user.id).maybeSingle();
+    if (!eu?.ativo) return json({ error: "Usuário sem acesso ao atendimento." }, 403);
+    const admin = eu.papel === "admin";
+
+    const body = await req.json().catch(() => ({}));
+    const acao = String(body.acao || "");
+
+    if (["criar", "qrcode", "status", "desconectar"].includes(acao) && !admin) {
+      return json({ error: "Só o administrador gerencia conexões." }, 403);
+    }
+
+    if (acao === "criar") {
+      const nome = String(body.nome || "").trim() || "WhatsApp";
+      const criada = await uaz("/instance/init", { admin: true, body: { name: `atendimento-${nome}`.slice(0, 60), systemName: "atendimento-mania" } });
+      const token = criada?.instance?.token || criada?.token;
+      if (!token) throw new Error("A UAZ API não devolveu o token da instância.");
+      const { data: conexao, error } = await db.from("atendimento_conexoes").insert({
+        canal: "whatsapp", nome, identificador: `aguardando-${crypto.randomUUID().slice(0, 8)}`, status: "aguardando_qr",
+      }).select("id").single();
+      if (error) throw error;
+      const { error: e2 } = await db.from("atendimento_conexoes_tokens").insert({ conexao_id: conexao.id, uazapi_token: token });
+      if (e2) throw e2;
+      await uaz("/webhook", {
+        token,
+        body: {
+          url: `${SUPABASE_URL}/functions/v1/atendimento-whatsapp-webhook`,
+          enabled: true, events: ["messages", "connection"], excludeMessages: ["wasSentByApi", "isGroupYes"],
+          addUrlEvents: false, addUrlTypesMessages: false,
+        },
+      });
+      const qr = lerQr(await uaz("/instance/connect", { token, body: {} }));
+      return json({ conexao_id: conexao.id, ...qr });
+    }
+
+    if (acao === "qrcode") {
+      const token = await tokenDa(String(body.conexao_id));
+      return json(lerQr(await uaz("/instance/connect", { token, body: {} })));
+    }
+
+    if (acao === "status") {
+      const conexaoId = String(body.conexao_id);
+      const token = await tokenDa(conexaoId);
+      const data = await uaz("/instance/status", { method: "GET", token });
+      const inst = data?.instance || data || {};
+      const conectado = (inst.status || data?.status?.connected) === "connected" || data?.status?.connected === true;
+      const fone = String(inst.owner || data?.status?.jid || "").replace(/@.*/, "").replace(/:.*/, "").replace(/\D/g, "");
+      const patch: Record<string, unknown> = { status: conectado ? "conectado" : "aguardando_qr" };
+      if (conectado && fone) patch.identificador = fone;
+      await db.from("atendimento_conexoes").update(patch).eq("id", conexaoId);
+      return json({ conectado, telefone: fone || null, qrcode: conectado ? null : inst.qrcode || null });
+    }
+
+    if (acao === "desconectar") {
+      const conexaoId = String(body.conexao_id);
+      const token = await tokenDa(conexaoId);
+      await uaz("/instance/disconnect", { token });
+      await db.from("atendimento_conexoes").update({ status: "desconectado" }).eq("id", conexaoId);
+      return json({ ok: true });
+    }
+
+    if (acao === "enviar") {
+      // A mensagem já foi gravada pelo sistema; aqui ela sai pelo WhatsApp.
+      const { data: msg } = await db.from("atendimento_mensagens")
+        .select("id, texto, nota_interna, conversa_id, conversa:atendimento_conversas(atendente_id, conexao_id, contato:atendimento_contatos(telefone), conexao:atendimento_conexoes(canal))")
+        .eq("id", String(body.mensagem_id)).maybeSingle();
+      if (!msg || msg.nota_interna || !msg.texto) return json({ error: "Mensagem não encontrada." }, 404);
+      const conv: any = msg.conversa;
+      if (!admin && conv?.atendente_id && conv.atendente_id !== eu.id) return json({ error: "Conversa de outra atendente." }, 403);
+      if (conv?.conexao?.canal !== "whatsapp") return json({ error: "Esta conversa não é de WhatsApp." }, 400);
+      const fone = String(conv?.contato?.telefone || "").replace(/\D/g, "");
+      if (!fone) return json({ error: "Cliente sem telefone." }, 400);
+      const token = await tokenDa(conv.conexao_id);
+      const enviada = await uaz("/send/text", { token, body: { number: fone, text: msg.texto } });
+      const idExterno = enviada?.messageid || enviada?.id || enviada?.key?.id || null;
+      if (idExterno) await db.from("atendimento_mensagens").update({ id_externo: String(idExterno) }).eq("id", msg.id);
+      return json({ ok: true, id_externo: idExterno });
+    }
+
+    return json({ error: "Ação desconhecida." }, 400);
+  } catch (e) {
+    return json({ error: e instanceof Error ? e.message : String(e) }, 500);
+  }
+});

@@ -171,6 +171,22 @@ async function atendimentoAberto(conversaId: string, autorId: string) {
   return criado;
 }
 
+// Conexões de WhatsApp pela UAZ API (função atendimento-whatsapp no Supabase).
+export async function whatsapp<T = Record<string, unknown>>(acao: "criar" | "qrcode" | "status" | "desconectar" | "enviar", params: Record<string, unknown> = {}): Promise<T> {
+  const { data, error } = await supabase.functions.invoke("atendimento-whatsapp", { body: { acao, ...params } });
+  if (error) {
+    let msg = error.message;
+    try {
+      const ctx = (error as { context?: Response }).context;
+      const corpo = ctx ? await ctx.json() : null;
+      if (corpo?.error) msg = corpo.error;
+    } catch { /* mantém a mensagem original */ }
+    throw new Error(msg);
+  }
+  if (data?.error) throw new Error(data.error);
+  return data as T;
+}
+
 export async function enviarMensagem(conversaId: string, autor: Atendente, texto: string, nota: boolean, tipo: Mensagem["tipo"] = "texto") {
   const enviadaEm = new Date().toISOString();
   const nova = await uma(supabase.from("atendimento_mensagens").insert({
@@ -179,6 +195,18 @@ export async function enviarMensagem(conversaId: string, autor: Atendente, texto
     nota_interna: nota, enviada_em: enviadaEm,
   }).select("*").single());
   if (!nova) throw new Error("Não foi possível enviar a mensagem.");
+  if (!nota && tipo === "texto") {
+    const conv = await uma(supabase.from("atendimento_conversas").select("conexao:atendimento_conexoes(canal)").eq("id", conversaId).single());
+    const canal = (conv as { conexao: { canal: string } | null } | null)?.conexao?.canal;
+    if (canal === "whatsapp") {
+      try {
+        await whatsapp("enviar", { mensagem_id: nova.id });
+      } catch (e) {
+        throw new Error(`A mensagem ficou salva, mas não saiu pelo WhatsApp: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    // TODO: envio pelo Instagram entra com a integração da Meta.
+  }
   if (!nota) {
     const atual = await uma(supabase.from("atendimento_conversas").select("status, atendente_id").eq("id", conversaId).single());
     const { error } = await supabase.from("atendimento_conversas").update({
