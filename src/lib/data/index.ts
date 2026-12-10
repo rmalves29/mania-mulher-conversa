@@ -2,9 +2,8 @@
 import type { PostgrestError } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database, Json } from "@/integrations/supabase/types";
-import { crm as crmDemo, shopify as shopifyDemo } from "./integracoes-demo";
 import type {
-  Atendente, Atendimento, Canal, Conexao, Conhecimento, Contato, Conversa, ConversaResumo, Direcao,
+  Atendente, Atendimento, Canal, ClienteShopify, Conexao, CrmCliente, Conhecimento, Contato, Conversa, ConversaResumo, Direcao,
   Feriado, Fluxo, FluxoEtapa, HorarioComercial, Marcacao, Mensagem, MensagemAgendada, Origem, Pagamento,
   Pesquisa, PesquisaPergunta, PesquisaResposta, Papel, RespostaRapida, StatusConversa, TipoMensagem, TipoPergunta,
 } from "./types";
@@ -55,12 +54,32 @@ const mapPagamento = (p: Row<"atendimento_pagamentos">): Pagamento => ({
   link: p.link, status: p.status as Pagamento["status"], pago_em: p.pago_em,
 });
 
-// TODO: Shopify e CRM continuam demonstrativos até a integração com as APIs reais.
-function demoContato(contatoId: string) {
-  const chaves = Object.keys(shopifyDemo);
-  const hash = Array.from(contatoId).reduce((n, c) => n + c.charCodeAt(0), 0);
-  const chave = chaves[hash % Math.max(chaves.length, 1)];
-  return { shopify: chave ? shopifyDemo[chave] ?? null : null, crm: chave ? crmDemo[chave] ?? null : null };
+// Shopify real pela função atendimento-shopify (usa a credencial da loja guardada no servidor).
+async function chamarFuncao<T>(nome: string, body: Record<string, unknown>): Promise<T> {
+  const { data, error } = await supabase.functions.invoke(nome, { body });
+  if (error) {
+    let msg = error.message;
+    try {
+      const ctx = (error as { context?: Response }).context;
+      const corpo = ctx ? await ctx.json() : null;
+      if (corpo?.error) msg = corpo.error;
+    } catch { /* mantém a mensagem original */ }
+    throw new Error(msg);
+  }
+  if (data?.error) throw new Error(data.error);
+  return data as T;
+}
+export async function shopifyCliente(contatoId: string): Promise<ClienteShopify | null> {
+  try {
+    const r = await chamarFuncao<{ cliente: ClienteShopify | null }>("atendimento-shopify", { acao: "cliente", contato_id: contatoId });
+    return r.cliente;
+  } catch (e) {
+    console.warn("Shopify indisponível", e);
+    return null;
+  }
+}
+export async function notaNoPedido(orderId: string, nota: string) {
+  return chamarFuncao<{ ok: boolean; nota: string }>("atendimento-shopify", { acao: "nota", order_id: orderId, nota });
 }
 
 export async function getAtendentePorAuthUserId(authUserId: string) {
@@ -137,7 +156,7 @@ export async function getConversa(id: string) {
     linhas(supabase.from("atendimento_mensagens_agendadas").select("*").eq("conversa_id", id).order("enviar_em").limit(100)),
   ]);
   const ultimo = atendimentosRows.find((a) => a.finalizado_em);
-  const demo = demoContato(resumo.contato.id);
+  const shopify = await shopifyCliente(resumo.contato.id);
   return {
     ...resumo,
     mensagens: mensagensRows.map(mapMensagem),
@@ -146,8 +165,9 @@ export async function getConversa(id: string) {
     agendadas: agendadasRows.map((m): MensagemAgendada => ({ ...m })),
     // TODO: sugestões automáticas serão ligadas à IA; nenhuma sugestão fictícia é exibida no chat.
     sugestaoIA: null as string | null,
-    shopify: demo.shopify,
-    crm: demo.crm,
+    shopify,
+    // TODO: dados do CRM entram quando a base de clientes do CRM estiver preenchida.
+    crm: null as CrmCliente | null,
   };
 }
 
@@ -172,19 +192,8 @@ async function atendimentoAberto(conversaId: string, autorId: string) {
 }
 
 // Conexões de WhatsApp pela UAZ API (função atendimento-whatsapp no Supabase).
-export async function whatsapp<T = Record<string, unknown>>(acao: "criar" | "qrcode" | "status" | "desconectar" | "enviar", params: Record<string, unknown> = {}): Promise<T> {
-  const { data, error } = await supabase.functions.invoke("atendimento-whatsapp", { body: { acao, ...params } });
-  if (error) {
-    let msg = error.message;
-    try {
-      const ctx = (error as { context?: Response }).context;
-      const corpo = ctx ? await ctx.json() : null;
-      if (corpo?.error) msg = corpo.error;
-    } catch { /* mantém a mensagem original */ }
-    throw new Error(msg);
-  }
-  if (data?.error) throw new Error(data.error);
-  return data as T;
+export async function whatsapp<T = Record<string, unknown>>(acao: "criar" | "qrcode" | "status" | "desconectar" | "enviar" | "importar", params: Record<string, unknown> = {}): Promise<T> {
+  return chamarFuncao<T>("atendimento-whatsapp", { acao, ...params });
 }
 
 export async function enviarMensagem(conversaId: string, autor: Atendente, texto: string, nota: boolean, tipo: Mensagem["tipo"] = "texto") {

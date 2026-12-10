@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, Loader2, Plus, ShoppingCart, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { alternarMarcacao, type Marcacao, type StatusPedido } from "@/lib/data";
+import { alternarMarcacao, notaNoPedido, type Marcacao, type StatusPedido } from "@/lib/data";
 import { brl, dataCurta, diffMin, duracao } from "@/lib/data/tempo";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -54,7 +54,7 @@ export function ClientPanel({ d, marcacoes, autorId }: { d: Detalhe; marcacoes: 
       </div>
 
       <div className="space-y-4 p-4">
-        <p className="rounded-md bg-muted px-2 py-1.5 text-[11px] text-muted-foreground">Pedidos, carrinho e CRM abaixo são dados de demonstração até a integração.</p>
+        {!s && <p className="rounded-md bg-muted px-2 py-1.5 text-[11px] text-muted-foreground">Nenhum cadastro na Shopify encontrado com o telefone desta cliente.</p>}
         <div className="grid grid-cols-3 gap-2">
           {[["Pedidos", String(s?.pedidos_total ?? 0)], ["Total gasto", brl(s?.total_gasto ?? 0)], ["Ticket médio", brl(ticket)]].map(([k, v]) => (
             <div key={k} className="rounded-lg border bg-background/50 p-2 text-center">
@@ -98,10 +98,10 @@ export function ClientPanel({ d, marcacoes, autorId }: { d: Detalhe; marcacoes: 
                   {(p.nota || notas[p.id]) && <div className="rounded border border-note-border/60 bg-note px-2 py-1.5 text-xs"><span className="font-semibold">Nota {p.numero}:</span> {notas[p.id] ?? p.nota}</div>}
                 </div>
               ))}
-              <button onClick={() => { const p = s.ultimos[0]; if (!p) return; const t = window.prompt(`Nota no pedido ${p.numero}`); if (t) { setNotas({ ...notas, [p.id]: t }); toast.success("Nota adicionada ao pedido na Shopify"); } }}
+              <button onClick={() => { const p = s.ultimos[0]; if (!p) return; const t = window.prompt(`Nota no pedido ${p.numero}`); if (t) { notaNoPedido(p.id, t).then((r) => { setNotas({ ...notas, [p.id]: r.nota }); toast.success("Nota adicionada ao pedido na Shopify"); }).catch((e) => toast.error(e instanceof Error ? e.message : "Não foi possível salvar a nota.")); } }}
                 className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"><Plus className="size-3.5" />Nota no pedido</button>
               <p className="text-[10px] leading-relaxed text-muted-foreground">NP não pago · P processando · E enviado · EN entregue · C cancelado · PG pago por link</p>
-              {s.pedidos_total > 2 && <p className="text-xs">Cliente possui mais {s.pedidos_total - 2} pedidos · <a href={`https://admin.shopify.com/store/maniademulher/customers/${d.contato.shopify_customer_id ?? ""}`} target="_blank" rel="noreferrer" className="font-medium text-primary hover:underline">Ver todos</a></p>}
+              {s.pedidos_total > 2 && <p className="text-xs">Cliente possui mais {s.pedidos_total - 2} pedidos · <a href={s.admin_cliente_url ?? "#"} target="_blank" rel="noreferrer" className="font-medium text-primary hover:underline">Ver todos</a></p>}
             </div>
           ) : <p className="text-xs text-muted-foreground">Nenhum pedido encontrado na Shopify.</p>}
         </div>

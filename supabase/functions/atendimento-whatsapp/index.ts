@@ -1,5 +1,5 @@
 // Conexões de WhatsApp (UAZ API) do sistema de atendimento.
-// Ações: criar, qrcode, status, desconectar (só admin) e enviar (equipe).
+// Ações: criar, qrcode, status, importar, desconectar (só admin) e enviar (equipe).
 // Os tokens das instâncias ficam em atendimento_conexoes_tokens, que só o servidor lê.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 
@@ -59,7 +59,7 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const acao = String(body.acao || "");
 
-    if (["criar", "qrcode", "status", "desconectar"].includes(acao) && !admin) {
+    if (["criar", "qrcode", "status", "desconectar", "importar"].includes(acao) && !admin) {
       return json({ error: "Só o administrador gerencia conexões." }, 403);
     }
 
@@ -102,6 +102,37 @@ Deno.serve(async (req) => {
       if (conectado && fone) patch.identificador = fone;
       await db.from("atendimento_conexoes").update(patch).eq("id", conexaoId);
       return json({ conectado, telefone: fone || null, qrcode: conectado ? null : inst.qrcode || null });
+    }
+
+    if (acao === "importar") {
+      // Traz as conversas recentes (sem grupos) e as últimas mensagens de cada uma.
+      const conexaoId = String(body.conexao_id);
+      const token = await tokenDa(conexaoId);
+      const limiteChats = Math.min(Number(body.chats) || 60, 150);
+      const limiteMsgs = Math.min(Number(body.mensagens) || 30, 100);
+      const r = await uaz("/chat/find", { token, body: { operator: "AND", sort: "-wa_lastMsgTimestamp", limit: limiteChats, offset: 0, wa_isGroup: false } });
+      const chats = (Array.isArray(r) ? r : r?.chats || r?.data || [])
+        .filter((c: any) => c?.wa_chatid && String(c.wa_chatid).endsWith("@s.whatsapp.net"));
+      let mensagens = 0;
+      const webhook = `${SUPABASE_URL}/functions/v1/atendimento-whatsapp-webhook`;
+      for (const c of chats) {
+        let lista: any[] = [];
+        try {
+          const m = await uaz("/message/find", { token, body: { chatid: c.wa_chatid, limit: limiteMsgs, offset: 0 } });
+          lista = Array.isArray(m) ? m : m?.messages || m?.data || [];
+        } catch { continue; }
+        lista.sort((a: any, b: any) => Number(a.messageTimestamp || 0) - Number(b.messageTimestamp || 0));
+        for (const msg of lista) {
+          await fetch(webhook, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token, EventType: "messages", historico: true, message: { ...msg, chatid: msg.chatid || c.wa_chatid }, chat: { name: c.wa_name || c.name, imagePreview: c.imagePreview || c.image } }),
+          });
+          mensagens++;
+        }
+      }
+      await db.from("atendimento_conexoes").update({ historico_importado_em: new Date().toISOString() }).eq("id", conexaoId);
+      return json({ conversas: chats.length, mensagens });
     }
 
     if (acao === "desconectar") {

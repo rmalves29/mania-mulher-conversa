@@ -44,6 +44,7 @@ Deno.serve(async (req) => {
     if (!tk) return ok({ ignorado: "token desconhecido" });
     const { data: conexao } = await db.from("atendimento_conexoes").select("*").eq("id", tk.conexao_id).single();
     const evento = tipoEvento(p);
+    if (!p?.historico) console.log("[atendimento-whatsapp-webhook] evento", evento, "conexao", conexao?.nome);
 
     // Conexão: atualiza status e número
     if (evento.startsWith("connection")) {
@@ -109,6 +110,25 @@ Deno.serve(async (req) => {
       origem: deMim ? "celular" : "sistema", tipo: tm.tipo, texto: conteudo, enviada_em: quando,
     });
     if (eMsg && !String(eMsg.message).includes("duplicate")) throw eMsg;
+
+    // Histórico importado: só atualiza a última mensagem, sem abrir atendimentos antigos
+    if (p?.historico) {
+      if (!conversa.ultima_mensagem_em || quando > conversa.ultima_mensagem_em) {
+        const recente = Date.now() - new Date(quando).getTime() < 24 * 3600 * 1000;
+        const esperando = !deMim && recente;
+        await db.from("atendimento_conversas").update({
+          ultima_mensagem_em: quando, ultima_mensagem_direcao: deMim ? "atendente" : "cliente",
+          aguardando_resposta_desde: esperando ? quando : null,
+          status: esperando ? "novo" : deMim && recente ? "aguardando_cliente" : "finalizado",
+        }).eq("id", conversa.id);
+        if (esperando) {
+          const { data: aberto } = await db.from("atendimento_atendimentos").select("id").eq("conversa_id", conversa.id).is("finalizado_em", null).limit(1).maybeSingle();
+          if (!aberto) await db.from("atendimento_atendimentos").insert({ conversa_id: conversa.id, atendente_id: conversa.atendente_id, iniciado_em: quando });
+        }
+        conversa.ultima_mensagem_em = quando;
+      }
+      return ok();
+    }
 
     // Estado da conversa e do atendimento
     if (!deMim) {

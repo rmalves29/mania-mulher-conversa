@@ -140,8 +140,9 @@ function Conexoes({ d }: { d: D }) {
         const r = await whatsapp<{ conectado: boolean; telefone: string | null; qrcode: string | null }>("status", { conexao_id: conexaoId });
         if (r.conectado) {
           setConectado(true);
-          toast.success(`WhatsApp conectado${r.telefone ? `: ${r.telefone}` : ""}`);
+          toast.success(`WhatsApp conectado${r.telefone ? `: ${r.telefone}` : ""}. Importando as conversas recentes…`);
           void qc.invalidateQueries();
+          void importar(conexaoId);
         } else if (r.qrcode) {
           setQrcode(r.qrcode);
         }
@@ -150,6 +151,19 @@ function Conexoes({ d }: { d: D }) {
     return () => clearInterval(t);
   }, [conexaoId, conectado, qc]);
 
+  const [importando, setImportando] = useState<string | null>(null);
+  const importar = async (id: string) => {
+    setImportando(id);
+    try {
+      const r = await whatsapp<{ conversas: number; mensagens: number }>("importar", { conexao_id: id });
+      toast.success(`${r.conversas} conversas e ${r.mensagens} mensagens importadas`);
+      void qc.invalidateQueries();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Não foi possível importar as conversas.");
+    } finally {
+      setImportando(null);
+    }
+  };
   const reconectar = async (id: string) => {
     setAberto(true); setConexaoId(id); setConectado(false); setQrcode(null);
     await novoQr(id);
@@ -171,7 +185,10 @@ function Conexoes({ d }: { d: D }) {
             <div><div className="font-medium">{c.nome}</div><div className="text-xs text-muted-foreground">{c.identificador.startsWith("aguardando-") ? "Aguardando leitura do QR Code" : c.identificador}{c.atendente_fixo_id ? ` · fixo: ${d.atendentes.find((a) => a.id === c.atendente_fixo_id)?.nome ?? ""}` : ""}</div></div>
             <Status ok={c.status === "conectado"} />
             {c.status === "conectado"
-              ? <Button size="sm" variant="outline" onClick={() => void desconectar(c.id)}>Desconectar</Button>
+              ? <>
+                  <Button size="sm" variant="outline" disabled={importando === c.id} onClick={() => void importar(c.id)}>{importando === c.id ? "Importando…" : "Importar conversas"}</Button>
+                  <Button size="sm" variant="outline" onClick={() => void desconectar(c.id)}>Desconectar</Button>
+                </>
               : <Button size="sm" variant="outline" onClick={() => void reconectar(c.id)}><QrCode />Ler QR Code</Button>}
           </div>
         ))}

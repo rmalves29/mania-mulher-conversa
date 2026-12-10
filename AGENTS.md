@@ -32,7 +32,7 @@ use the editor.
 ## Project rules
 - Backend is an external Supabase project (tables prefixed `atendimento_`); never enable Lovable Cloud or add migrations here. Why: the owner connects their existing DB.
 - All table access goes through typed functions in `src/lib/data/index.ts`; components never import Supabase table queries directly. Why: keep RLS-scoped access consistent and centralized.
-- Only Shopify, CRM, Mercado Pago, UAZ API, Instagram and AI demonstrations remain; their sample records live in `src/lib/data/integracoes-demo.ts`. Why: conversations, messages, configuration and reports use real Supabase data.
+- WhatsApp (UAZ API) and Shopify are real, through the edge functions `atendimento-whatsapp`, `atendimento-whatsapp-webhook` and `atendimento-shopify`; CRM, Mercado Pago, Instagram and AI are still pending. Why: secrets and store credentials stay server-side.
 - Demo integration timestamps use the fixed reference in `src/lib/data/tempo.ts`; live conversations use the current time. Why: demo rendering stays stable while operational metrics remain real.
 - Authentication uses Supabase Auth email/password plus the matching active `atendimento_atendentes` row; `RequireAuth` gates pages and role `admin` controls /relatorio and /admin. Why: database RLS remains the authorization boundary.
 - Sign-up and password recovery stay on public routes (`/`, `/redefinir-senha`) and never require an attendant row; only the signed-in app is gated. Why: the recovery link must open before any authorization check.

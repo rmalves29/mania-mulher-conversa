@@ -131,7 +131,7 @@ export interface PesquisaResposta {
 export type StatusPedido = "NP" | "P" | "E" | "EN" | "C" | "PG";
 export interface PedidoShopify { id: string; numero: string; data: string; valor: number; status: StatusPedido; nota: string | null; admin_url: string }
 export interface CarrinhoShopify { itens: { nome: string; qtd: number; preco: number }[]; total: number; atualizado_em: string; link: string }
-export interface ClienteShopify { pedidos_total: number; total_gasto: number; ultimos: PedidoShopify[]; carrinho: CarrinhoShopify | null }
+export interface ClienteShopify { pedidos_total: number; total_gasto: number; ultimos: PedidoShopify[]; carrinho: CarrinhoShopify | null; admin_cliente_url?: string }
 export interface CrmCliente { segmento: string; cidade: string; aniversario: string; tamanho: string; preferencias: string }
 
 export interface ConversaResumo {
