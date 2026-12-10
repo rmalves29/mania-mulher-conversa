@@ -167,7 +167,7 @@ function Conexoes({ d }: { d: D }) {
         toast.loading(`Importando conversas… ${conversas} até agora`, { id: aviso });
         void qc.invalidateQueries();
       }
-      toast.success(`${conversas} conversas e ${mensagens} mensagens importadas`, { id: aviso });
+      toast.success(`${conversas} conversas e ${mensagens} mensagens recentes importadas. As mensagens dos últimos 6 meses continuam chegando em segundo plano nos próximos minutos (o celular precisa estar ligado e com internet).`, { id: aviso, duration: 12000 });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Não foi possível importar as conversas.");
     } finally {

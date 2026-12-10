@@ -4,6 +4,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import { processarEvento } from "../_shared/whatsapp-processar.ts";
 import { baixarMidia, BUCKET } from "../_shared/whatsapp-midia.ts";
+import { MESES_HISTORICO, pedirHistorico } from "../_shared/whatsapp-historico.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -38,6 +39,17 @@ async function tokenDa(conexaoId: string) {
   const { data } = await db.from("atendimento_conexoes_tokens").select("uazapi_token").eq("conexao_id", conexaoId).maybeSingle();
   if (!data?.uazapi_token) throw new Error("Conexão sem token da UAZ API.");
   return data.uazapi_token as string;
+}
+
+async function configurarWebhook(token: string) {
+  await uaz("/webhook", {
+    token,
+    body: {
+      url: `${SUPABASE_URL}/functions/v1/atendimento-whatsapp-webhook`,
+      enabled: true, events: ["messages", "connection", "history"], excludeMessages: ["wasSentByApi", "isGroupYes"],
+      addUrlEvents: false, addUrlTypesMessages: false,
+    },
+  });
 }
 
 function lerQr(data: any) {
@@ -76,14 +88,7 @@ Deno.serve(async (req) => {
       if (error) throw error;
       const { error: e2 } = await db.from("atendimento_conexoes_tokens").insert({ conexao_id: conexao.id, uazapi_token: token });
       if (e2) throw e2;
-      await uaz("/webhook", {
-        token,
-        body: {
-          url: `${SUPABASE_URL}/functions/v1/atendimento-whatsapp-webhook`,
-          enabled: true, events: ["messages", "connection"], excludeMessages: ["wasSentByApi", "isGroupYes"],
-          addUrlEvents: false, addUrlTypesMessages: false,
-        },
-      });
+      await configurarWebhook(token);
       const qr = lerQr(await uaz("/instance/connect", { token, body: {} }));
       return json({ conexao_id: conexao.id, ...qr });
     }
@@ -107,39 +112,47 @@ Deno.serve(async (req) => {
     }
 
     if (acao === "importar") {
-      // Traz as conversas recentes (sem grupos) e as últimas mensagens de cada uma.
+      // 1) Traz as mensagens recentes de cada conversa (o que a UAZ guarda, ~7 dias) e os nomes/fotos.
+      // 2) Pede à UAZ o histórico antigo de cada conversa (/message/history-sync); ele chega pelo webhook,
+      //    que continua pedindo lotes até cobrir MESES_HISTORICO meses.
       const conexaoId = String(body.conexao_id);
       const token = await tokenDa(conexaoId);
-      // Em lotes, para caber no tempo da função: a tela chama de novo com o próximo "offset".
-      const offset = Math.max(Number(body.offset) || 0, 0);
-      const lote = Math.min(Number(body.lote) || 8, 20);
-      const maxChats = Math.min(Number(body.max) || 150, 300);
-      const limiteMsgs = Math.min(Number(body.mensagens) || 30, 100);
+      const offset = Math.max(0, Number(body.offset) || 0);
+      const lote = Math.min(Number(body.lote) || 15, 30);
+      const limiteMsgs = Math.min(Number(body.mensagens) || 50, 100);
+      if (offset === 0) await configurarWebhook(token);
+      const desde = Date.now() - MESES_HISTORICO * 30 * 24 * 3600 * 1000;
       const r = await uaz("/chat/find", { token, body: { operator: "AND", sort: "-wa_lastMsgTimestamp", limit: lote, offset, wa_isGroup: false } });
       const brutos = Array.isArray(r) ? r : r?.chats || r?.data || [];
-      const chats = brutos
-        .filter((c: any) => c?.wa_chatid && !c.wa_isGroup && !String(c.wa_chatid).endsWith("@g.us") && !String(c.wa_chatid).includes("newsletter") && !String(c.wa_chatid).includes("broadcast"));
-      let mensagens = 0;
+      const ts = (c: any) => { const t = Number(c?.wa_lastMsgTimestamp || 0); return t > 1e12 ? t : t * 1000; };
+      const chats = brutos.filter((c: any) => c?.wa_chatid && !c.wa_isGroup && !String(c.wa_chatid).endsWith("@g.us")
+        && !String(c.wa_chatid).includes("newsletter") && !String(c.wa_chatid).includes("broadcast") && (!ts(c) || ts(c) >= desde));
+      let mensagens = 0, pedidos = 0;
+      const erros: string[] = [];
       for (const c of chats) {
-        let lista: any[] = [];
+        const chatInfo = { name: c.wa_contactName || c.wa_name || c.name, imagePreview: c.imagePreview || c.image, phone: c.phone, wa_chatid: c.wa_chatid };
         try {
           const m = await uaz("/message/find", { token, body: { chatid: c.wa_chatid, limit: limiteMsgs, offset: 0 } });
-          lista = Array.isArray(m) ? m : m?.messages || m?.data || [];
-        } catch { continue; }
-        lista.sort((a: any, b: any) => Number(a.messageTimestamp || 0) - Number(b.messageTimestamp || 0));
-        for (const msg of lista) {
-          try {
-            await processarEvento(db, {
-              EventType: "messages", historico: true, message: { ...msg, chatid: msg.chatid || c.wa_chatid },
-              chat: { name: c.wa_contactName || c.wa_name || c.name, imagePreview: c.imagePreview || c.image, phone: c.phone, wa_chatid: c.wa_chatid },
-            }, conexaoId);
-            mensagens++;
-          } catch (e) { console.error("[importar]", e); }
-        }
+          const lista: any[] = Array.isArray(m) ? m : m?.messages || m?.data || [];
+          lista.sort((a: any, b: any) => Number(a.messageTimestamp || 0) - Number(b.messageTimestamp || 0));
+          for (const msg of lista) {
+            try {
+              await processarEvento(db, { EventType: "messages", historico: true, message: { ...msg, chatid: msg.chatid || c.wa_chatid }, chat: chatInfo }, conexaoId);
+              mensagens++;
+            } catch (e) { console.error("[importar] msg", e instanceof Error ? e.message : e); }
+          }
+        } catch (e) { erros.push(`find ${c.wa_chatid}: ${e instanceof Error ? e.message : e}`); }
+        try {
+          await pedirHistorico(token, { number: c.wa_chatid });
+          pedidos++;
+        } catch (e) { erros.push(`history ${c.wa_chatid}: ${e instanceof Error ? e.message : e}`); }
       }
-      const proximo = brutos.length < lote || offset + lote >= maxChats ? null : offset + lote;
+      // A lista vem da mais recente para a mais antiga: se este lote já passou dos 6 meses, acabou.
+      const passou = brutos.some((c: any) => ts(c) && ts(c) < desde);
+      const proximo = brutos.length < lote || passou ? null : offset + lote;
       if (proximo === null) await db.from("atendimento_conexoes").update({ historico_importado_em: new Date().toISOString() }).eq("id", conexaoId);
-      return json({ conversas: chats.length, mensagens, proximo });
+      if (erros.length) console.error("[importar] erros", erros.slice(0, 5));
+      return json({ conversas: chats.length, mensagens, pedidos_historico: pedidos, proximo, erros: erros.slice(0, 3) });
     }
 
     if (acao === "desconectar") {
