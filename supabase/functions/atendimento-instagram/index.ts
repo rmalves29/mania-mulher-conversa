@@ -14,7 +14,7 @@ const json = (body: unknown, status = 200) =>
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const db = createClient(SUPABASE_URL, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-const APP_ID = Deno.env.get("INSTAGRAM_APP_ID") || "1372473891086005";
+const APP_ID = Deno.env.get("INSTAGRAM_APP_ID") || "4507736992849395"; // app OrderZap-IG (Meta 964378056246313)
 const APP_SECRET = Deno.env.get("INSTAGRAM_APP_SECRET") || "";
 const SEGREDOS_ASSINATURA = [Deno.env.get("INSTAGRAM_APP_SECRET"), Deno.env.get("META_APP_SECRET")].filter(Boolean) as string[];
 // Endereço público fixo: o retorno do login precisa ser idêntico no pedido e na troca do código.
