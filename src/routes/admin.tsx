@@ -146,7 +146,7 @@ function Conexoes({ d }: { d: D }) {
   }, [conexaoId, conectado, qc]);
 
   const [importando, setImportando] = useState<string | null>(null);
-  const importar = async (id: string) => {
+  const importar = async (id: string, retomar = false) => {
     setImportando(id);
     try {
       let offset: number | null | undefined;
@@ -155,7 +155,7 @@ function Conexoes({ d }: { d: D }) {
       let mensagens = 0;
       const aviso = toast.loading("Importando conversas…");
       while (offset !== null) {
-        const r: { conversas: number; mensagens: number; proximo: number | null; mensagem_offset: number } = await whatsapp("importar", { conexao_id: id, offset, mensagem_offset: mensagemOffset });
+        const r: { conversas: number; mensagens: number; proximo: number | null; mensagem_offset: number } = await whatsapp("importar", { conexao_id: id, offset, mensagem_offset: mensagemOffset, retomar });
         conversas += r.conversas;
         mensagens += r.mensagens;
         offset = r.proximo;
@@ -206,7 +206,7 @@ function Conexoes({ d }: { d: D }) {
             {c.status === "conectado" && <HistoricoWhatsApp conexaoId={c.id} />}
             {c.status === "conectado"
               ? <>
-                  <Button size="sm" variant="outline" disabled={importando === c.id} onClick={() => void importar(c.id)}>{importando === c.id ? "Importando…" : "Importar conversas"}</Button>
+                  <Button size="sm" variant="outline" disabled={importando === c.id} onClick={() => void importar(c.id, true)}>{importando === c.id ? "Importando…" : "Importar conversas"}</Button>
                   <Button size="sm" variant="outline" onClick={() => void desconectar(c.id)}>Desconectar</Button>
                 </>
               : <Button size="sm" variant="outline" onClick={() => void reconectar(c.id)}><QrCode />Ler QR Code</Button>}

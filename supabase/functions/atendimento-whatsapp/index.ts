@@ -137,6 +137,13 @@ Deno.serve(async (req) => {
       const conexaoId = String(body.conexao_id);
       const token = await tokenDa(conexaoId);
       const chave = `historico_cursor:${conexaoId}`;
+      const { data: pausa, error: erroPausa } = await db.from("atendimento_integracoes_tokens").select("chave").eq("chave", `historico_pausado:${conexaoId}`).maybeSingle();
+      if (erroPausa) throw erroPausa;
+      if (pausa) {
+        if (body.retomar !== true) return json({ error: "Histórico pausado. Use Importar conversas para retomar." }, 409);
+        const { error } = await db.from("atendimento_integracoes_tokens").delete().eq("chave", `historico_pausado:${conexaoId}`);
+        if (error) throw error;
+      }
       const { data: salvo, error: erroCursor } = await db.from("atendimento_integracoes_tokens").select("valor").eq("chave", chave).maybeSingle();
       if (erroCursor) throw erroCursor;
       const cursor = salvo?.valor as { offset?: number; mensagem_offset?: number; chat?: Record<string, any> } | null;

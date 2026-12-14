@@ -80,16 +80,17 @@ test('group events remain excluded from customer inbox', async () => {
   assert.equal(s.processed.length, 0);
 });
 
-function importer() {
+function importer(paused = false) {
   let handler, cursor = null, failMessage = false;
   const seen = [], requests = [];
   const db = {
     auth: { getUser: async () => ({ data: { user: { id: 'admin' } } }) },
     from(table) {
+      let key, deleting = false;
       const q = {
-        select() { return q; }, eq() { return q; }, update() { return q; },
-        then(resolve) { return Promise.resolve({ error: null }).then(resolve); },
-        async maybeSingle() { return { data: table === 'atendimento_atendentes' ? { ativo: true, papel: 'admin' } : table === 'atendimento_conexoes_tokens' ? { uazapi_token: 'private' } : cursor ? { valor: cursor } : null, error: null }; },
+        select() { return q; }, eq(_field, value) { key = value; return q; }, update() { return q; }, delete() { deleting = true; return q; },
+        then(resolve) { if (deleting) paused = false; return Promise.resolve({ error: null }).then(resolve); },
+        async maybeSingle() { return { data: table === 'atendimento_atendentes' ? { ativo: true, papel: 'admin' } : table === 'atendimento_conexoes_tokens' ? { uazapi_token: 'private' } : key?.startsWith('historico_pausado:') ? (paused ? { chave: key } : null) : cursor ? { valor: cursor } : null, error: null }; },
         async upsert(row) { cursor = row.valor; return { error: null }; },
       }; return q;
     },
@@ -139,4 +140,11 @@ test('failed database message insert never advances discovery cursor', async () 
   assert.equal(result.status, 502);
   assert.equal(s.cursor(), null);
   assert.equal(s.requests.includes('history'), false);
+});
+test('automatic discovery respects pause and explicit import resumes it', async () => {
+  const s = importer(true);
+  assert.equal((await s.call({})).status, 409);
+  assert.equal(s.requests.length, 0);
+  assert.equal((await s.call({ retomar: true })).status, 200);
+  assert.equal(s.seen.length, 100);
 });
