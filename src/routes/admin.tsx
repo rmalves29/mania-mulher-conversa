@@ -149,19 +149,21 @@ function Conexoes({ d }: { d: D }) {
   const importar = async (id: string) => {
     setImportando(id);
     try {
-      let offset: number | null = 0;
+      let offset: number | null | undefined;
+      let mensagemOffset: number | undefined;
       let conversas = 0;
       let mensagens = 0;
       const aviso = toast.loading("Importando conversas…");
       while (offset !== null) {
-        const r: { conversas: number; mensagens: number; proximo: number | null } = await whatsapp("importar", { conexao_id: id, offset });
+        const r: { conversas: number; mensagens: number; proximo: number | null; mensagem_offset: number } = await whatsapp("importar", { conexao_id: id, offset, mensagem_offset: mensagemOffset });
         conversas += r.conversas;
         mensagens += r.mensagens;
         offset = r.proximo;
+        mensagemOffset = r.mensagem_offset;
         toast.loading(`Importando conversas… ${conversas} até agora`, { id: aviso });
         void qc.invalidateQueries();
       }
-      toast.success(`${conversas} conversas e ${mensagens} mensagens recentes importadas. As mensagens dos últimos 6 meses continuam chegando em segundo plano nos próximos minutos (o celular precisa estar ligado e com internet).`, { id: aviso, duration: 12000 });
+      toast.success(`${conversas} conversas percorridas e ${mensagens} mensagens processadas. A busca das mensagens antigas continua pelos lotes do celular. Isso ainda não confirma histórico completo; mantenha o celular conectado.`, { id: aviso, duration: 12000 });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Não foi possível importar as conversas.");
     } finally {
@@ -201,6 +203,7 @@ function Conexoes({ d }: { d: D }) {
             <CanalSelo canal="whatsapp" />
             <div><div className="font-medium">{c.nome}</div><div className="text-xs text-muted-foreground">{c.identificador.startsWith("aguardando-") ? "Aguardando leitura do QR Code" : c.identificador}{c.atendente_fixo_id ? ` · fixo: ${d.atendentes.find((a) => a.id === c.atendente_fixo_id)?.nome ?? ""}` : ""}</div></div>
             <Status ok={c.status === "conectado"} />
+            {c.status === "conectado" && <HistoricoWhatsApp conexaoId={c.id} />}
             {c.status === "conectado"
               ? <>
                   <Button size="sm" variant="outline" disabled={importando === c.id} onClick={() => void importar(c.id)}>{importando === c.id ? "Importando…" : "Importar conversas"}</Button>
@@ -242,6 +245,21 @@ function Conexoes({ d }: { d: D }) {
       </Dialog>
     </Bloco>
   );
+}
+
+function HistoricoWhatsApp({ conexaoId }: { conexaoId: string }) {
+  const consulta = useQuery({
+    queryKey: ["historico-whatsapp", conexaoId],
+    queryFn: () => whatsapp<{ pedidos: Record<string, number> }>("historico_status", { conexao_id: conexaoId }),
+    refetchInterval: (query) => (query.state.data?.pedidos["aguardando"] || 0) > 0 ? 30000 : false,
+  });
+  if (consulta.isError) return <p className="w-full text-xs text-destructive">Não foi possível consultar o progresso do histórico.</p>;
+  const p = consulta.data?.pedidos;
+  if (!p) return null;
+  return <p className="w-full text-xs text-muted-foreground" role="status">
+    Histórico: {p["completo"] || 0} pedidos completos · {p["aguardando"] || 0} aguardando · {(p["parcial"] || 0) + (p["inconclusivo"] || 0)} parciais/inconclusivos.
+    {" "}Um pedido completo não garante que todas as conversas foram recuperadas. Use Importar conversas para retomar a varredura.
+  </p>;
 }
 
 // Mercado Pago: conexão em um clique (OAuth) pela função atendimento-mercadopago.

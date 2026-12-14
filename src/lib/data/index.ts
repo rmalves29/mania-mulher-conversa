@@ -225,7 +225,7 @@ async function atendimentoAberto(conversaId: string, autorId: string) {
 }
 
 // Conexões de WhatsApp pela UAZ API (função atendimento-whatsapp no Supabase).
-export async function whatsapp<T = Record<string, unknown>>(acao: "criar" | "qrcode" | "status" | "desconectar" | "enviar" | "importar" | "midia", params: Record<string, unknown> = {}): Promise<T> {
+export async function whatsapp<T = Record<string, unknown>>(acao: "criar" | "qrcode" | "status" | "desconectar" | "enviar" | "importar" | "historico_status" | "midia", params: Record<string, unknown> = {}): Promise<T> {
   return chamarFuncao<T>("atendimento-whatsapp", { acao, ...params });
 }
 

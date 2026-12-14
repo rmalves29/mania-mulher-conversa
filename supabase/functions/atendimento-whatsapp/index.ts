@@ -4,7 +4,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import { processarEvento } from "../_shared/whatsapp-processar.ts";
 import { baixarMidia, BUCKET } from "../_shared/whatsapp-midia.ts";
-import { MESES_HISTORICO, pedirHistorico } from "../_shared/whatsapp-historico.ts";
+import { pedirHistorico } from "../_shared/whatsapp-historico.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -73,7 +73,7 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const acao = String(body.acao || "");
 
-    if (["criar", "qrcode", "status", "desconectar", "importar"].includes(acao) && !admin) {
+    if (["criar", "qrcode", "status", "desconectar", "importar", "historico_status"].includes(acao) && !admin) {
       return json({ error: "Só o administrador gerencia conexões." }, 403);
     }
 
@@ -89,13 +89,13 @@ Deno.serve(async (req) => {
       const { error: e2 } = await db.from("atendimento_conexoes_tokens").insert({ conexao_id: conexao.id, uazapi_token: token });
       if (e2) throw e2;
       await configurarWebhook(token);
-      const qr = lerQr(await uaz("/instance/connect", { token, body: {} }));
+      const qr = lerQr(await uaz("/instance/connect", { token, body: { history_days: 0 } }));
       return json({ conexao_id: conexao.id, ...qr });
     }
 
     if (acao === "qrcode") {
       const token = await tokenDa(String(body.conexao_id));
-      return json(lerQr(await uaz("/instance/connect", { token, body: {} })));
+      return json(lerQr(await uaz("/instance/connect", { token, body: { history_days: 0 } })));
     }
 
     if (acao === "status") {
@@ -111,48 +111,84 @@ Deno.serve(async (req) => {
       return json({ conectado, telefone: fone || null, qrcode: conectado ? null : inst.qrcode || null });
     }
 
+    if (acao === "historico_status") {
+      const conexaoId = String(body.conexao_id);
+      if (!/^[0-9a-f-]{36}$/i.test(conexaoId)) return json({ error: "Conexão inválida." }, 400);
+      const contagens: Record<string, number> = {};
+      for (const prefixo of ["historico_resultado", "historico_falha"]) {
+        for (let offset = 0; ; offset += 500) {
+          const { data, error } = await db.from("atendimento_integracoes_tokens").select("valor, atualizado_em").like("chave", `${prefixo}:${conexaoId}:%`).order("chave").range(offset, offset + 499);
+          if (error) throw error;
+          for (const linha of data || []) {
+            const valor = linha.valor as { estado?: string };
+            // Um pedido sem resposta não equivale a sucesso; após dez minutos fica inconclusivo.
+            const estado = valor.estado === "aguardando" && Date.now() - new Date(linha.atualizado_em).getTime() > 600000 ? "inconclusivo" : valor.estado || "inconclusivo";
+            contagens[estado] = (contagens[estado] || 0) + 1;
+          }
+          if ((data?.length || 0) < 500) break;
+        }
+      }
+      return json({ pedidos: contagens });
+    }
+
     if (acao === "importar") {
-      // 1) Traz as mensagens recentes de cada conversa (o que a UAZ guarda, ~7 dias) e os nomes/fotos.
-      // 2) Pede à UAZ o histórico antigo de cada conversa (/message/history-sync); ele chega pelo webhook,
-      //    que continua pedindo lotes até cobrir MESES_HISTORICO meses.
+      // Uma página de uma conversa por chamada: evita requisições longas e permite retomada.
+      // Depois de esgotar as mensagens locais, o webhook continua o histórico do celular.
       const conexaoId = String(body.conexao_id);
       const token = await tokenDa(conexaoId);
-      const offset = Math.max(0, Number(body.offset) || 0);
-      const lote = Math.min(Number(body.lote) || 15, 30);
-      const limiteMsgs = Math.min(Number(body.mensagens) || 50, 100);
-      if (offset === 0) await configurarWebhook(token);
-      const desde = Date.now() - MESES_HISTORICO * 30 * 24 * 3600 * 1000;
+      const chave = `historico_cursor:${conexaoId}`;
+      const { data: salvo, error: erroCursor } = await db.from("atendimento_integracoes_tokens").select("valor").eq("chave", chave).maybeSingle();
+      if (erroCursor) throw erroCursor;
+      const cursor = salvo?.valor as { offset?: number; mensagem_offset?: number; chat?: Record<string, any> } | null;
+      const offset = Math.max(0, Number(body.offset ?? cursor?.offset) || 0);
+      const mensagemOffset = Math.max(0, Number(body.mensagem_offset ?? cursor?.mensagem_offset) || 0);
+      const lote = 1;
+      const limiteMsgs = 100;
+      if (offset === 0 && mensagemOffset === 0) {
+        await configurarWebhook(token);
+        const { error } = await db.from("atendimento_conexoes").update({ historico_importado_em: null }).eq("id", conexaoId);
+        if (error) throw error;
+      }
       const r = await uaz("/chat/find", { token, body: { operator: "AND", sort: "-wa_lastMsgTimestamp", limit: lote, offset, wa_isGroup: false } });
-      const brutos = Array.isArray(r) ? r : r?.chats || r?.data || [];
-      const ts = (c: any) => { const t = Number(c?.wa_lastMsgTimestamp || 0); return t > 1e12 ? t : t * 1000; };
+      const encontrados = Array.isArray(r) ? r : r?.chats || r?.data || [];
+      if (!Array.isArray(encontrados)) throw new Error("Formato inesperado de conversas.");
+      // Novas mensagens podem reordenar /chat/find entre duas páginas da mesma conversa.
+      const brutos = cursor?.chat && cursor.offset === offset && mensagemOffset > 0 ? [cursor.chat] : encontrados;
       const chats = brutos.filter((c: any) => c?.wa_chatid && !c.wa_isGroup && !String(c.wa_chatid).endsWith("@g.us")
-        && !String(c.wa_chatid).includes("newsletter") && !String(c.wa_chatid).includes("broadcast") && (!ts(c) || ts(c) >= desde));
+        && !String(c.wa_chatid).includes("newsletter") && !String(c.wa_chatid).includes("broadcast"));
       let mensagens = 0, pedidos = 0;
       const erros: string[] = [];
+      let maisMensagens = false;
       for (const c of chats) {
         const chatInfo = { name: c.wa_contactName || c.wa_name || c.name, imagePreview: c.imagePreview || c.image, phone: c.phone, wa_chatid: c.wa_chatid };
         try {
-          const m = await uaz("/message/find", { token, body: { chatid: c.wa_chatid, limit: limiteMsgs, offset: 0 } });
+          const m = await uaz("/message/find", { token, body: { chatid: c.wa_chatid, limit: limiteMsgs, offset: mensagemOffset } });
           const lista: any[] = Array.isArray(m) ? m : m?.messages || m?.data || [];
+          if (!Array.isArray(lista)) throw new Error("Formato inesperado de mensagens.");
+          maisMensagens = lista.length >= limiteMsgs;
           lista.sort((a: any, b: any) => Number(a.messageTimestamp || 0) - Number(b.messageTimestamp || 0));
           for (const msg of lista) {
             try {
               await processarEvento(db, { EventType: "messages", historico: true, message: { ...msg, chatid: msg.chatid || c.wa_chatid }, chat: chatInfo }, conexaoId);
               mensagens++;
-            } catch (e) { console.error("[importar] msg", e instanceof Error ? e.message : e); }
+            } catch (e) { erros.push("Falha ao gravar mensagem do histórico."); console.error("[importar] msg", e instanceof Error ? e.message : e); }
           }
         } catch (e) { erros.push(`find ${c.wa_chatid}: ${e instanceof Error ? e.message : e}`); }
-        try {
-          await pedirHistorico(token, { number: c.wa_chatid });
+        if (!maisMensagens && !erros.length) try {
+          await pedirHistorico(db, conexaoId, token, { number: c.wa_chatid });
           pedidos++;
         } catch (e) { erros.push(`history ${c.wa_chatid}: ${e instanceof Error ? e.message : e}`); }
       }
-      // A lista vem da mais recente para a mais antiga: se este lote já passou dos 6 meses, acabou.
-      const passou = brutos.some((c: any) => ts(c) && ts(c) < desde);
-      const proximo = brutos.length < lote || passou ? null : offset + lote;
-      if (proximo === null) await db.from("atendimento_conexoes").update({ historico_importado_em: new Date().toISOString() }).eq("id", conexaoId);
+      // Nunca avança o cursor numa página com erro, nem declara o histórico assíncrono concluído.
+      if (erros.length) return json({ error: "Importação parcial. Tente novamente para retomar a página pendente." }, 502);
+      const proximo = brutos.length < lote ? null : maisMensagens ? offset : offset + lote;
+      const proximaMensagem = maisMensagens ? mensagemOffset + limiteMsgs : 0;
+      const { error: erroSalvar } = await db.from("atendimento_integracoes_tokens").upsert({
+        chave, valor: { offset: proximo ?? 0, mensagem_offset: proximaMensagem, chat: maisMensagens ? chats[0] : null, descoberta_finalizada: proximo === null }, atualizado_em: new Date().toISOString(),
+      });
+      if (erroSalvar) throw erroSalvar;
       if (erros.length) console.error("[importar] erros", erros.slice(0, 5));
-      return json({ conversas: chats.length, mensagens, pedidos_historico: pedidos, proximo, erros: erros.slice(0, 3) });
+      return json({ conversas: maisMensagens ? 0 : chats.length, mensagens, pedidos_historico: pedidos, proximo, mensagem_offset: proximaMensagem, historico_completo: false });
     }
 
     if (acao === "desconectar") {

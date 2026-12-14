@@ -1,13 +1,12 @@
 // Histórico antigo do WhatsApp (UAZ API).
 // A UAZ guarda só ~7 dias no /message/find; o resto vem pedindo /message/history-sync por conversa.
 // As mensagens chegam depois, pelo evento "history" no webhook, e cada pedido termina com um evento "status"
-// que traz o próximo pedido (next_request). Seguimos pedindo até cobrir MESES_HISTORICO.
+// que traz o próximo pedido (next_request). Não impomos corte de data.
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import { processarEvento } from "./whatsapp-processar.ts";
+import { historyResult } from "./whatsapp-history-result.ts";
 
-export const MESES_HISTORICO = 6;
 const UAZ_URL = (Deno.env.get("UAZAPI_URL") || "").replace(/\/+$/, "");
-const limiteData = () => new Date(Date.now() - MESES_HISTORICO * 30 * 24 * 3600 * 1000);
 
 export async function uazPost(path: string, token: string, body: unknown) {
   const res = await fetch(`${UAZ_URL}${path}`, { method: "POST", headers: { "Content-Type": "application/json", token }, body: JSON.stringify(body) });
@@ -18,8 +17,15 @@ export async function uazPost(path: string, token: string, body: unknown) {
   return data;
 }
 
-export async function pedirHistorico(token: string, corpo: Record<string, unknown>) {
-  return await uazPost("/message/history-sync", token, { count: 100, ...corpo });
+export async function pedirHistorico(db: SupabaseClient, conexaoId: string, token: string, corpo: Record<string, unknown>) {
+  const r = await uazPost("/message/history-sync", token, { count: 100, ...corpo });
+  if (!r?.request_id) throw new Error("A API não confirmou o pedido de histórico.");
+  const { error } = await db.from("atendimento_integracoes_tokens").upsert({
+    chave: `historico_resultado:${conexaoId}:${r.request_id}`,
+    valor: { estado: "aguardando" }, atualizado_em: new Date().toISOString(),
+  }, { onConflict: "chave", ignoreDuplicates: true });
+  if (error) throw error;
+  return r;
 }
 
 async function dadosDoChat(token: string, chatid: string) {
@@ -33,26 +39,11 @@ async function dadosDoChat(token: string, chatid: string) {
   }
 }
 
-/** Data mais antiga que já temos da conversa de um número (para saber se ainda falta histórico). */
-async function maisAntigaDoChat(db: SupabaseClient, conexaoId: string, number: string, anchor?: string) {
-  if (anchor) {
-    const { data } = await db.from("atendimento_mensagens").select("enviada_em").eq("id_externo", anchor).limit(1).maybeSingle();
-    if (data?.enviada_em) return new Date(data.enviada_em);
-  }
-  const fone = String(number).replace(/@.*/, "").replace(/\D/g, "");
-  if (!fone) return null;
-  const { data: contato } = await db.from("atendimento_contatos").select("id").eq("telefone", fone).limit(1).maybeSingle();
-  if (!contato) return null;
-  const { data: conv } = await db.from("atendimento_conversas").select("id").eq("contato_id", contato.id).eq("conexao_id", conexaoId).maybeSingle();
-  if (!conv) return null;
-  const { data: m } = await db.from("atendimento_mensagens").select("enviada_em").eq("conversa_id", conv.id).order("enviada_em", { ascending: true }).limit(1).maybeSingle();
-  return m?.enviada_em ? new Date(m.enviada_em) : null;
-}
-
 /** Trata um evento "history" vindo do webhook. */
 export async function processarHistorico(db: SupabaseClient, p: any, conexaoId: string, token: string) {
   // Importação pausada pelo administrador: ignora lotes e não pede mais histórico.
-  const { data: pausa } = await db.from("atendimento_integracoes_tokens").select("chave").eq("chave", `historico_pausado:${conexaoId}`).maybeSingle();
+  const { data: pausa, error: erroPausa } = await db.from("atendimento_integracoes_tokens").select("chave").eq("chave", `historico_pausado:${conexaoId}`).maybeSingle();
+  if (erroPausa) throw erroPausa;
   if (pausa) return { pausado: true };
   const sub = String(p?.event || "").toLowerCase();
   const mensagens: any[] = Array.isArray(p?.messages) ? p.messages : Array.isArray(p?.data?.messages) ? p.data.messages : [];
@@ -60,30 +51,47 @@ export async function processarHistorico(db: SupabaseClient, p: any, conexaoId: 
   if (mensagens.length) {
     const chats = new Map<string, any>();
     let gravadas = 0;
+    let falhas = 0;
     mensagens.sort((a, b) => Number(a?.messageTimestamp || 0) - Number(b?.messageTimestamp || 0));
     for (const m of mensagens) {
       const chatid = String(m?.chatid || "");
       if (!chatid || chatid.endsWith("@g.us") || chatid.includes("broadcast") || chatid.includes("newsletter")) continue;
-      const ts = Number(m?.messageTimestamp || 0);
-      if (ts && new Date(ts > 1e12 ? ts : ts * 1000) < limiteData()) continue;
       if (!chats.has(chatid)) chats.set(chatid, await dadosDoChat(token, chatid));
       try {
         await processarEvento(db, { EventType: "messages", historico: true, message: m, chat: chats.get(chatid) }, conexaoId);
         gravadas++;
-      } catch (e) { console.error("[historico] mensagem", e instanceof Error ? e.message : e); }
+      } catch (e) { falhas++; console.error("[historico] mensagem", e instanceof Error ? e.message : e); }
     }
     console.log("[historico] lote", p?.request_id, "recebidas", mensagens.length, "gravadas", gravadas);
+    if (falhas) {
+      const { error } = await db.from("atendimento_integracoes_tokens").upsert({
+        chave: `historico_falha:${conexaoId}:${p?.request_id || "pareamento"}`,
+        valor: { estado: "parcial", falhas }, atualizado_em: new Date().toISOString(),
+      });
+      if (error) throw error;
+      throw new Error("Lote de histórico parcialmente gravado; requer reconciliação.");
+    }
     return { gravadas };
   }
 
   if (sub === "status") {
     const prox = p?.next_request || p?.data?.next_request;
-    const fim = p?.has_more === false || p?.status === "blocked" || p?.error || p?.history_access === "unavailable";
+    const estado = historyResult(p);
+    // Cada pedido tem seu registro, sem sobrescrever falhas de lotes que chegaram antes/depois.
+    const chave = `historico_resultado:${conexaoId}:${p?.request_id || "pareamento"}`;
+    const salvar = async (valor: Record<string, unknown>) => {
+      const { error } = await db.from("atendimento_integracoes_tokens").upsert({ chave, valor, atualizado_em: new Date().toISOString() });
+      if (error) throw error;
+    };
+    await salvar({ estado, proximo: prox || null, motivo: p?.error || p?.status || null });
     console.log("[historico] status", p?.request_id, JSON.stringify({ has_more: p?.has_more, status: p?.status, error: p?.error, acesso: p?.history_access, prox: !!prox }));
-    if (!prox || fim) return { fim: true };
-    const antiga = await maisAntigaDoChat(db, conexaoId, String(prox.number || ""), prox.messageid ? String(prox.messageid) : undefined);
-    if (!antiga || antiga < limiteData()) return { fim: true, antiga };
-    await pedirHistorico(token, prox);
+    if (estado !== "continuando") return { estado };
+    // Usa a âncora devolvida pela API mesmo se o lote ainda não tiver sido salvo localmente.
+    try { await pedirHistorico(db, conexaoId, token, prox); }
+    catch (e) {
+      await salvar({ estado: "parcial", proximo: prox, motivo: "falha_ao_pedir_proximo_lote" });
+      throw e;
+    }
     return { continua: true };
   }
 

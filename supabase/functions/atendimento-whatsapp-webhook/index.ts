@@ -18,6 +18,6 @@ Deno.serve(async (req) => {
     return resposta(await processarEvento(db, { ...p, historico: false }, tk.conexao_id));
   } catch (e) {
     console.error("[atendimento-whatsapp-webhook]", e);
-    return resposta({ erro: e instanceof Error ? e.message : String(e) });
+    return new Response(JSON.stringify({ erro: "Falha ao processar evento; consultar diagnóstico." }), { status: 500, headers: { "Content-Type": "application/json" } });
   }
 });
