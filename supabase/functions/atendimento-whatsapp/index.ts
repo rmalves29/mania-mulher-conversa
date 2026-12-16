@@ -2,7 +2,7 @@
 // Ações: criar, qrcode, status, importar, desconectar (só admin), enviar e midia (equipe).
 // Os tokens das instâncias ficam em atendimento_conexoes_tokens, que só o servidor lê.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
-import { processarEvento } from "../_shared/whatsapp-processar.ts";
+import { processarHistoricoEmLote } from "../_shared/whatsapp-processar.ts";
 import { baixarMidia, BUCKET } from "../_shared/whatsapp-midia.ts";
 import { apagarConexao } from "../_shared/apagar-conexao.ts";
 import { pedirHistorico } from "../_shared/whatsapp-historico.ts";
@@ -174,13 +174,10 @@ Deno.serve(async (req) => {
           const lista: any[] = Array.isArray(m) ? m : m?.messages || m?.data || [];
           if (!Array.isArray(lista)) throw new Error("Formato inesperado de mensagens.");
           maisMensagens = lista.length >= limiteMsgs;
-          lista.sort((a: any, b: any) => Number(a.messageTimestamp || 0) - Number(b.messageTimestamp || 0));
-          for (const msg of lista) {
-            try {
-              await processarEvento(db, { EventType: "messages", historico: true, message: { ...msg, chatid: msg.chatid || c.wa_chatid }, chat: chatInfo }, conexaoId);
-              mensagens++;
-            } catch (e) { erros.push("Falha ao gravar mensagem do histórico."); console.error("[importar] msg", e instanceof Error ? e.message : e); }
-          }
+          // Grava a página inteira de uma vez (antes era uma mensagem por vez, com várias consultas cada)
+          try {
+            mensagens += (await processarHistoricoEmLote(db, conexaoId, chatInfo, lista.map((msg: any) => ({ ...msg, chatid: msg.chatid || c.wa_chatid })))).gravadas;
+          } catch (e) { erros.push("Falha ao gravar mensagens do histórico."); console.error("[importar] lote", e instanceof Error ? e.message : e); }
         } catch (e) { erros.push(`find ${c.wa_chatid}: ${e instanceof Error ? e.message : e}`); }
         if (!maisMensagens && !erros.length) try {
           await pedirHistorico(db, conexaoId, token, { number: c.wa_chatid });

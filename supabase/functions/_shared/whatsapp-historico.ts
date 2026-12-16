@@ -3,7 +3,7 @@
 // As mensagens chegam depois, pelo evento "history" no webhook, e cada pedido termina com um evento "status"
 // que traz o próximo pedido (next_request). Não impomos corte de data.
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
-import { processarEvento } from "./whatsapp-processar.ts";
+import { processarHistoricoEmLote } from "./whatsapp-processar.ts";
 import { historyResult } from "./whatsapp-history-result.ts";
 
 const UAZ_URL = (Deno.env.get("UAZAPI_URL") || "").replace(/\/+$/, "");
@@ -52,15 +52,20 @@ export async function processarHistorico(db: SupabaseClient, p: any, conexaoId: 
     const chats = new Map<string, any>();
     let gravadas = 0;
     let falhas = 0;
-    mensagens.sort((a, b) => Number(a?.messageTimestamp || 0) - Number(b?.messageTimestamp || 0));
+    // Agrupa por conversa e grava cada grupo de uma vez
+    const grupos = new Map<string, any[]>();
     for (const m of mensagens) {
       const chatid = String(m?.chatid || "");
       if (!chatid || chatid.endsWith("@g.us") || chatid.includes("broadcast") || chatid.includes("newsletter")) continue;
+      const g = grupos.get(chatid) || [];
+      g.push(m);
+      grupos.set(chatid, g);
+    }
+    for (const [chatid, lista] of grupos) {
       if (!chats.has(chatid)) chats.set(chatid, await dadosDoChat(token, chatid));
       try {
-        await processarEvento(db, { EventType: "messages", historico: true, message: m, chat: chats.get(chatid) }, conexaoId);
-        gravadas++;
-      } catch (e) { falhas++; console.error("[historico] mensagem", e instanceof Error ? e.message : e); }
+        gravadas += (await processarHistoricoEmLote(db, conexaoId, chats.get(chatid), lista)).gravadas;
+      } catch (e) { falhas += lista.length; console.error("[historico] lote da conversa", chatid, e instanceof Error ? e.message : e); }
     }
     console.log("[historico] lote", p?.request_id, "recebidas", mensagens.length, "gravadas", gravadas);
     if (falhas) {
