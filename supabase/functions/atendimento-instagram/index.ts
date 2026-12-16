@@ -3,6 +3,7 @@
 // Rotas públicas: /callback (volta do login do Instagram) e ?acao=webhook (directs repassados pelo webhook do Cartzy,
 // que é o endereço cadastrado no app da Meta; a assinatura da Meta é conferida aqui também).
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
+import { apagarConexao } from "../_shared/apagar-conexao.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -314,6 +315,15 @@ Deno.serve(async (req) => {
     const admin = eu.papel === "admin";
     const body = await req.json().catch(() => ({}));
     const acao = String(body.acao || "");
+
+    if (acao === "excluir") {
+      // Só apaga no atendimento. A inscrição da conta na Meta fica como está (o Cartzy usa a mesma conta e app).
+      if (!admin) return json({ error: "Só o administrador exclui conexões." }, 403);
+      const conexaoId = String(body.conexao_id);
+      const { data: c } = await db.from("atendimento_conexoes").select("canal").eq("id", conexaoId).maybeSingle();
+      if (c?.canal !== "instagram") return json({ error: "Conexão do Instagram não encontrada." }, 404);
+      return json({ ok: true, ...(await apagarConexao(db, conexaoId)) });
+    }
 
     if (acao === "auth_url") {
       if (!admin) return json({ error: "Só o administrador conecta o Instagram." }, 403);

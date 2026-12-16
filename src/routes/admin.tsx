@@ -1,4 +1,5 @@
 import { instagram, statusShopify } from "@/lib/data";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -50,7 +51,12 @@ function Admin() {
           <Bloco icon={Instagram} titulo="Instagram">
             {!data.conexoes.some((c) => c.canal === "instagram") && <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">Instagram não conectado.</p>}
             {data.conexoes.filter((c) => c.canal === "instagram").map((c) => (
-              <div key={c.id} className="flex items-center gap-2 rounded-lg border p-2.5 text-sm"><CanalSelo canal="instagram" />{c.identificador}<Status ok={c.status === "conectado"} /></div>
+              <div key={c.id} className="flex flex-wrap items-center gap-2 rounded-lg border p-2.5 text-sm">
+                <CanalSelo canal="instagram" />
+                <div><div className="font-medium">{c.nome && c.nome !== c.identificador ? c.nome : "Instagram"}</div><div className="text-xs text-muted-foreground">{c.identificador}</div></div>
+                <Status ok={c.status === "conectado"} />
+                <ExcluirConexao id={c.id} canal="instagram" nome={c.nome || c.identificador} />
+              </div>
             ))}
             <InstagramAcoes temConexao={data.conexoes.some((c) => c.canal === "instagram")} conexoes={data.conexoes.filter((c) => c.canal === "instagram").map((c) => c.id)} />
           </Bloco>
@@ -210,6 +216,7 @@ function Conexoes({ d }: { d: D }) {
                   <Button size="sm" variant="outline" onClick={() => void desconectar(c.id)}>Desconectar</Button>
                 </>
               : <Button size="sm" variant="outline" onClick={() => void reconectar(c.id)}><QrCode />Ler QR Code</Button>}
+            <ExcluirConexao id={c.id} canal="whatsapp" nome={`${c.nome} (${c.identificador.startsWith("aguardando-") ? "sem número" : c.identificador})`} />
           </div>
         ))}
       </div>
@@ -667,5 +674,46 @@ function InstagramAcoes({ temConexao, conexoes }: { temConexao: boolean; conexoe
       {temConexao && <Button variant="outline" className="w-full" disabled={importando} onClick={() => void importar()}>{importando ? "Importando…" : "Importar conversas"}</Button>}
       <Button variant="outline" className="w-full" disabled={indo} onClick={() => void conectar()}><Instagram />{indo ? "Abrindo o Instagram…" : temConexao ? "Reconectar Instagram" : "Conectar Instagram"}</Button>
     </div>
+  );
+}
+
+// Exclui o número ou a conta do Instagram e apaga todas as conversas dela (pede confirmação).
+function ExcluirConexao({ id, canal, nome }: { id: string; canal: "whatsapp" | "instagram"; nome: string }) {
+  const qc = useQueryClient();
+  const [apagando, setApagando] = useState(false);
+  const excluir = async () => {
+    setApagando(true);
+    const aviso = toast.loading("Excluindo e apagando as conversas…");
+    try {
+      const r = canal === "whatsapp"
+        ? await whatsapp<{ conversas: number }>("excluir", { conexao_id: id })
+        : await instagram<{ conversas: number }>("excluir", { conexao_id: id });
+      toast.success(`${canal === "whatsapp" ? "Número excluído" : "Instagram excluído"}. ${r.conversas} conversas apagadas.`, { id: aviso });
+      void qc.invalidateQueries();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Não foi possível excluir.", { id: aviso });
+    } finally {
+      setApagando(false);
+    }
+  };
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <Button size="sm" variant="outline" disabled={apagando} className="text-destructive hover:text-destructive">{apagando ? "Excluindo…" : "Excluir"}</Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Excluir {canal === "whatsapp" ? "o número" : "a conta do Instagram"} {nome}?</AlertDialogTitle>
+          <AlertDialogDescription>
+            Isso apaga de vez todas as conversas, mensagens, atendimentos, áudios, fotos e vídeos {canal === "whatsapp" ? "deste número" : "desta conta"} no atendimento. Não dá para desfazer.
+            {canal === "whatsapp" ? " O número também é desligado e para de receber mensagens aqui." : " Para usar o Instagram de novo, será preciso conectar outra vez."}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancelar</AlertDialogCancel>
+          <AlertDialogAction className="bg-destructive text-destructive-foreground hover:bg-destructive/90" onClick={() => void excluir()}>Excluir e apagar conversas</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }

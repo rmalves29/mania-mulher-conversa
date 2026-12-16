@@ -4,6 +4,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import { processarEvento } from "../_shared/whatsapp-processar.ts";
 import { baixarMidia, BUCKET } from "../_shared/whatsapp-midia.ts";
+import { apagarConexao } from "../_shared/apagar-conexao.ts";
 import { pedirHistorico } from "../_shared/whatsapp-historico.ts";
 
 const cors = {
@@ -73,7 +74,7 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const acao = String(body.acao || "");
 
-    if (["criar", "qrcode", "status", "desconectar", "importar", "historico_status"].includes(acao) && !admin) {
+    if (["criar", "qrcode", "status", "desconectar", "importar", "historico_status", "excluir"].includes(acao) && !admin) {
       return json({ error: "Só o administrador gerencia conexões." }, 403);
     }
 
@@ -196,6 +197,17 @@ Deno.serve(async (req) => {
       if (erroSalvar) throw erroSalvar;
       if (erros.length) console.error("[importar] erros", erros.slice(0, 5));
       return json({ conversas: maisMensagens ? 0 : chats.length, mensagens, pedidos_historico: pedidos, proximo, mensagem_offset: proximaMensagem, historico_completo: false });
+    }
+
+    if (acao === "excluir") {
+      // Desliga o número na UAZ (sem travar se já estiver fora) e apaga a conexão com todas as conversas.
+      const conexaoId = String(body.conexao_id);
+      const { data: tk } = await db.from("atendimento_conexoes_tokens").select("uazapi_token").eq("conexao_id", conexaoId).maybeSingle();
+      if (tk?.uazapi_token) {
+        try { await uaz("/instance/disconnect", { token: tk.uazapi_token }); } catch (e) { console.warn("[excluir] disconnect", e instanceof Error ? e.message : e); }
+        try { await uaz("/instance", { method: "DELETE", token: tk.uazapi_token }); } catch (e) { console.warn("[excluir] delete instance", e instanceof Error ? e.message : e); }
+      }
+      return json({ ok: true, ...(await apagarConexao(db, conexaoId)) });
     }
 
     if (acao === "desconectar") {
