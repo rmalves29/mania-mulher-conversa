@@ -7,7 +7,7 @@ import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.45.4
 const UAZ_URL = (Deno.env.get("UAZAPI_URL") || "").replace(/\/+$/, "");
 const UAZ_ADMIN = Deno.env.get("UAZAPI_ADMIN_TOKEN") || "";
 const GEMINI_KEY = Deno.env.get("GEMINI_API_KEY") || "";
-const MODELO = Deno.env.get("GEMINI_MODELO") || "gemini-2.5-flash";
+const MODELO = Deno.env.get("GEMINI_MODELO") || "gemini-3.5-flash-lite";
 const ESPERA_MS = 25_000; // junta mensagens seguidas da cliente numa sugestão só
 const CHAVE = "sugestoes_ia";
 
@@ -77,7 +77,7 @@ async function gemini(prompt: string): Promise<string> {
     headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY },
     body: JSON.stringify({
       contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.4, maxOutputTokens: 600, thinkingConfig: { thinkingBudget: 0 } },
+      generationConfig: { temperature: 0.4, maxOutputTokens: 1000 },
     }),
   });
   const j = await res.json().catch(() => ({}));
