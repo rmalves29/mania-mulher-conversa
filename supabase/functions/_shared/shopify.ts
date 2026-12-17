@@ -54,7 +54,7 @@ export type ProdutoShopify = { nome: string; preco: number; estoque: number | nu
 export async function buscarProdutos(db: SupabaseClient, termo: string, limite = 12): Promise<ProdutoShopify[]> {
   const l = await lojaShopify(db);
   const t = termo.replace(/["\\]/g, " ").trim();
-  const q = ["status:active", t ? `title:*${t}*` : ""].filter(Boolean).join(" AND ");
+  const q = ["status:active", ...t.split(/\s+/).filter((w) => w.length > 1).map((w) => `title:*${w}*`)].join(" AND ");
   const r = await gql(l, `query($q: String!, $n: Int!) { products(first: $n, query: $q, sortKey: UPDATED_AT, reverse: true) {
     nodes { title handle onlineStoreUrl totalInventory featuredImage { url(transform: { maxWidth: 120 }) grande: url(transform: { maxWidth: 800 }) }
       priceRangeV2 { minVariantPrice { amount } } } } }`, { q, n: limite });
