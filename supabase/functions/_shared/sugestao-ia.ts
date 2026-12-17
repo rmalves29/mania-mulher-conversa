@@ -103,7 +103,7 @@ Regras:
 - Em "buscar", use o NOME DO KIT + a COR indicada no guia (ex.: "Rainha Esmeralda", "Londres Oliva", "Josy Pink", "Manhattan Cristal"); todas as palavras do termo precisam estar no nome do produto. Use só a cor quando o guia não citar kit.
 - Se a cliente pedir sugestão de peças (ex.: "o que combina com marsala", "tem colar dourado?", "quero algo para vestido verde"), use seu conhecimento de moda para escolher cores e tipos de peça que combinam e coloque em "buscar" de 1 a 3 termos curtos que apareçam no NOME dos produtos (ex.: "Dourado", "Nude", "Verde Oliva", "Pérola", "Kit"). Nesse caso a resposta deve dizer que vai mandar algumas opções.
 - Se a última mensagem não pede resposta (ex.: "ok", "obrigada", figurinha), use "resposta": "SEM_SUGESTAO".
-Responda SOMENTE com JSON no formato {"resposta": "texto da mensagem", "buscar": ["termo"]} (buscar vazio quando não for pedido de produto).
+Responda SOMENTE com JSON no formato {"resposta": "texto da mensagem", "buscar": ["Kit + Cor"]} (buscar vazio quando não for pedido de produto). Nunca coloque em "buscar" só o nome do kit sem a cor, nem a cor do VESTIDO: use a cor do ACESSÓRIO indicada no guia.
 
 BASE DE CONHECIMENTO:
 ${base || "(vazia)"}
@@ -151,6 +151,7 @@ export async function sugerirResposta(db: SupabaseClient, conversaId: string, me
   let texto = String(saida.resposta || "").trim();
   if (!texto || texto.includes("SEM_SUGESTAO")) return { ignorado: "sem sugestão" };
 
+  console.log("[sugestao] termos de busca:", JSON.stringify(saida.buscar || []));
   // Produtos da Shopify que combinam com o pedido da cliente (só com estoque)
   const produtos: ProdutoShopify[] = [];
   for (const termo of (saida.buscar || []).slice(0, 3)) {
