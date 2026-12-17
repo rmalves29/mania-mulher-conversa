@@ -115,7 +115,7 @@ Regras:
 - Em "buscar", use o NOME DO KIT + a COR indicada no guia (ex.: "Rainha Esmeralda", "Londres Oliva", "Josy Pink", "Manhattan Cristal"); todas as palavras do termo precisam estar no nome do produto. Use só a cor quando o guia não citar kit.
 - Se a cliente pedir sugestão de peças (ex.: "o que combina com marsala", "tem colar dourado?", "quero algo para vestido verde"), use seu conhecimento de moda para escolher cores e tipos de peça que combinam e coloque em "buscar" de 1 a 3 termos curtos que apareçam no NOME dos produtos (ex.: "Dourado", "Nude", "Verde Oliva", "Pérola", "Kit"). Nesse caso a resposta deve dizer que vai mandar algumas opções.
 - Se a última mensagem não pede resposta (ex.: "ok", "obrigada", figurinha), use "resposta": "SEM_SUGESTAO".
-Responda SOMENTE com JSON no formato {"resposta": "texto da mensagem", "buscar": ["Kit + Cor"]} (buscar vazio quando não for pedido de produto). Nunca coloque em "buscar" só o nome do kit sem a cor, nem a cor do VESTIDO: use a cor do ACESSÓRIO indicada no guia.
+Responda SOMENTE com JSON no formato {"resposta": "texto da mensagem", "buscar": [{"kit": "nome do kit ou vazio", "cor": "cor do ACESSÓRIO"}]} (buscar vazio quando não for pedido de produto). A "cor" é sempre a do acessório indicada no guia (ex.: vestido pink → {"kit": "Rainha", "cor": "Esmeralda"} e {"kit": "Scarlat", "cor": "Azul"}), nunca a cor do vestido.
 
 BASE DE CONHECIMENTO:
 ${base || "(vazia)"}
@@ -158,7 +158,7 @@ export async function sugerirResposta(db: SupabaseClient, conversaId: string, me
   ]);
 
   const bruto = await gemini(montarPrompt(conhecimento || [], rapidas || [], hist, nome), true);
-  let saida: { resposta?: string; buscar?: string[] } = {};
+  let saida: { resposta?: string; buscar?: Array<string | { kit?: string; cor?: string }> } = {};
   try { saida = JSON.parse(bruto.replace(/^```(?:json)?|```$/g, "").trim()); } catch { saida = { resposta: bruto }; }
   let texto = String(saida.resposta || "").trim();
   if (!texto || texto.includes("SEM_SUGESTAO")) return { ignorado: "sem sugestão" };
@@ -166,13 +166,20 @@ export async function sugerirResposta(db: SupabaseClient, conversaId: string, me
   console.log("[sugestao] termos de busca:", JSON.stringify(saida.buscar || []));
   // Produtos da Shopify que combinam com o pedido da cliente (só com estoque)
   const produtos: ProdutoShopify[] = [];
-  for (const termo of (saida.buscar || []).slice(0, 3)) {
-    try {
-      const achados = await buscarProdutos(db, String(termo), 8);
+  for (const item of (saida.buscar || []).slice(0, 3)) {
+    const kit = typeof item === "string" ? item : String(item?.kit || "");
+    const cor = typeof item === "string" ? "" : String(item?.cor || "");
+    // Tenta kit + cor; se não achar, só a cor do acessório (nunca só o kit, que traz todas as cores)
+    const tentativas = [[kit, cor].filter(Boolean).join(" "), cor].filter((t, i, a) => t && a.indexOf(t) === i);
+    for (const termo of tentativas) try {
+      const achados = await buscarProdutos(db, termo, 8);
+      if (!achados.length) continue;
+      let deste = 0;
       for (const p of achados) {
-        if (produtos.length >= 4) break;
-        if ((p.estoque === null || p.estoque > 0) && !produtos.some((x) => x.url === p.url)) produtos.push(p);
+        if (produtos.length >= 4 || deste >= 2) break;
+        if ((p.estoque === null || p.estoque > 0) && !produtos.some((x) => x.url === p.url)) { produtos.push(p); deste++; }
       }
+      break;
     } catch (e) { console.warn("[sugestao] shopify", e instanceof Error ? e.message : e); }
   }
   const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
