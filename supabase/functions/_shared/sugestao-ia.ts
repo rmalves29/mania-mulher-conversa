@@ -3,6 +3,7 @@
 // Configuração em atendimento_integracoes_tokens, chave "sugestoes_ia":
 //   { ativo: true, convite: "<código do link do grupo>", numero: "<número que posta>", grupo_jid?: "...@g.us" }
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
+import { buscarProdutos, type ProdutoShopify } from "./shopify.ts";
 
 const UAZ_URL = (Deno.env.get("UAZAPI_URL") || "").replace(/\/+$/, "");
 const UAZ_ADMIN = Deno.env.get("UAZAPI_ADMIN_TOKEN") || "";
@@ -73,13 +74,13 @@ async function configuracao(db: SupabaseClient) {
   return (data?.valor as any) || null;
 }
 
-async function gemini(prompt: string): Promise<string> {
+async function gemini(prompt: string, comoJson = false): Promise<string> {
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODELO}:generateContent`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY },
     body: JSON.stringify({
       contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.4, maxOutputTokens: 1000 },
+      generationConfig: { temperature: 0.4, maxOutputTokens: 1000, ...(comoJson ? { responseMimeType: "application/json" } : {}) },
     }),
   });
   const j = await res.json().catch(() => ({}));
@@ -98,8 +99,9 @@ Regras:
 - Se precisar de dado que não está na conversa (CEP, número do pedido, foto), peça.
 - Se for troca, explique o processo da base. Se for urgência, diga que vai tentar priorizar sem garantir.
 - Nunca use a palavra "brinde" (use "presente").
-- Se a última mensagem não pede resposta (ex.: "ok", "obrigada", figurinha), responda apenas: SEM_SUGESTAO
-Responda só com o texto da mensagem, sem aspas e sem explicações.
+- Se a cliente pedir sugestão de peças (ex.: "o que combina com marsala", "tem colar dourado?", "quero algo para vestido verde"), use seu conhecimento de moda para escolher cores e tipos de peça que combinam e coloque em "buscar" de 1 a 3 termos curtos que apareçam no NOME dos produtos (ex.: "Dourado", "Nude", "Verde Oliva", "Pérola", "Kit"). Nesse caso a resposta deve dizer que vai mandar algumas opções.
+- Se a última mensagem não pede resposta (ex.: "ok", "obrigada", figurinha), use "resposta": "SEM_SUGESTAO".
+Responda SOMENTE com JSON no formato {"resposta": "texto da mensagem", "buscar": ["termo"]} (buscar vazio quando não for pedido de produto).
 
 BASE DE CONHECIMENTO:
 ${base || "(vazia)"}
@@ -141,8 +143,25 @@ export async function sugerirResposta(db: SupabaseClient, conversaId: string, me
     db.from("atendimento_respostas_rapidas").select("atalho, texto").eq("ativo", true).limit(100),
   ]);
 
-  const texto = await gemini(montarPrompt(conhecimento || [], rapidas || [], hist, nome));
+  const bruto = await gemini(montarPrompt(conhecimento || [], rapidas || [], hist, nome), true);
+  let saida: { resposta?: string; buscar?: string[] } = {};
+  try { saida = JSON.parse(bruto.replace(/^```(?:json)?|```$/g, "").trim()); } catch { saida = { resposta: bruto }; }
+  let texto = String(saida.resposta || "").trim();
   if (!texto || texto.includes("SEM_SUGESTAO")) return { ignorado: "sem sugestão" };
+
+  // Produtos da Shopify que combinam com o pedido da cliente (só com estoque)
+  const produtos: ProdutoShopify[] = [];
+  for (const termo of (saida.buscar || []).slice(0, 3)) {
+    try {
+      const achados = await buscarProdutos(db, String(termo), 8);
+      for (const p of achados) {
+        if (produtos.length >= 4) break;
+        if ((p.estoque === null || p.estoque > 0) && !produtos.some((x) => x.url === p.url)) produtos.push(p);
+      }
+    } catch (e) { console.warn("[sugestao] shopify", e instanceof Error ? e.message : e); }
+  }
+  const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  if (produtos.length) texto += "\n\n" + produtos.map((p) => `• ${p.nome} – ${brl(p.preco)}\n${p.url}`).join("\n");
 
   // Mensagens da cliente desde a última resposta da loja
   const daCliente: string[] = [];
@@ -166,7 +185,14 @@ ${texto}
   const enviado = await uaz("/send/text", { token, body: { number: grupo, text: msg } });
   const idMsg = enviado?.messageid || enviado?.id || enviado?.key?.id || enviado?.message?.messageid || null;
   if (reg && idMsg) await db.from("atendimento_sugestoes").update({ grupo_msg_id: String(idMsg) }).eq("id", reg.id);
-  return { enviada: true, codigo: reg?.codigo };
+  // Fotos dos produtos sugeridos, para a atendente encaminhar à cliente
+  for (const p of produtos) {
+    const foto = p.imagemGrande || p.imagem;
+    if (!foto) continue;
+    await uaz("/send/media", { token, body: { number: grupo, type: "image", file: foto, text: `#S${reg?.codigo ?? ""} · ${p.nome} – ${brl(p.preco)}\n${p.url}` } })
+      .catch((e) => console.warn("[sugestao] foto", e instanceof Error ? e.message : e));
+  }
+  return { enviada: true, codigo: reg?.codigo, produtos: produtos.length };
 }
 
 // ---------- aprovação no grupo ----------
