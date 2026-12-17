@@ -75,6 +75,18 @@ async function configuracao(db: SupabaseClient) {
 }
 
 async function gemini(prompt: string, comoJson = false): Promise<string> {
+  // Tenta de novo quando o Gemini está sobrecarregado (503) ou no limite por minuto (429)
+  for (let tentativa = 0; ; tentativa++) {
+    try { return await geminiUmaVez(prompt, comoJson); }
+    catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (tentativa >= 2 || !/Gemini (503|429|500)/.test(msg)) throw e;
+      await new Promise((r) => setTimeout(r, tentativa === 0 ? 4000 : 10000));
+    }
+  }
+}
+
+async function geminiUmaVez(prompt: string, comoJson: boolean): Promise<string> {
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODELO}:generateContent`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY },
