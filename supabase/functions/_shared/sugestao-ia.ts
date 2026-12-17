@@ -34,10 +34,12 @@ async function tokenDoNumero(numero: string): Promise<string> {
   const lista = await uaz("/instance/all", { admin: true });
   const itens: any[] = Array.isArray(lista) ? lista : (lista?.instances || lista?.data || []);
   const alvo = soDigitos(numero);
-  const achada = itens.find((i) => {
+  const doNumero = itens.filter((i) => {
     const dono = soDigitos(i?.owner || i?.jid || i?.phone || i?.number);
     return dono && (dono === alvo || dono.endsWith(alvo.slice(-8)) && dono.slice(0, 4) === alvo.slice(0, 4));
   });
+  console.log("[sugestao] instâncias do número:", doNumero.map((i) => `${i?.name || "?"}:${i?.status}`).join(", "));
+  const achada = doNumero.find((i) => String(i?.status || "").toLowerCase() === "connected") || doNumero[0];
   if (!achada?.token) throw new Error(`Número ${numero} não encontrado entre as instâncias da UAZ.`);
   if (String(achada.status || "").toLowerCase() !== "connected") console.warn("[sugestao] instância do número não está conectada:", achada.status);
   tokenCache = { numero, token: achada.token, em: Date.now() };
