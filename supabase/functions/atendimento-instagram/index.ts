@@ -316,6 +316,22 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const acao = String(body.acao || "");
 
+    // Legendas das publicações do perfil (só leitura), para montar a base de conhecimento
+    if (acao === "publicacoes") {
+      if (!admin) return json({ error: "Só o administrador." }, 403);
+      const { data: c } = await db.from("atendimento_conexoes").select("id").eq("canal", "instagram").limit(1).maybeSingle();
+      if (!c) return json({ error: "Instagram não conectado." }, 404);
+      const token = await lerToken(c.id);
+      const itens: unknown[] = [];
+      let url: string | null = `/me/media?fields=id,caption,media_type,permalink,timestamp&limit=100`;
+      while (url && itens.length < Number(body.limite || 600)) {
+        const r = await graph(url, token);
+        itens.push(...(r.data || []));
+        url = r.paging?.next || null;
+      }
+      return json({ total: itens.length, itens });
+    }
+
     if (acao === "excluir") {
       // Só apaga no atendimento. A inscrição da conta na Meta fica como está (o Cartzy usa a mesma conta e app).
       if (!admin) return json({ error: "Só o administrador exclui conexões." }, 403);
