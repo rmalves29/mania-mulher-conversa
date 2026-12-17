@@ -149,14 +149,88 @@ export async function sugerirResposta(db: SupabaseClient, conversaId: string, me
   for (let i = hist.length - 1; i >= 0 && hist[i].direcao === "cliente"; i--) daCliente.unshift(hist[i].texto || `[${hist[i].tipo}]`);
 
   const canal = conexao.canal === "instagram" ? "Instagram" : "WhatsApp";
+  const pergunta = daCliente.join(" / ").slice(0, 700);
+  const { data: reg } = await db.from("atendimento_sugestoes")
+    .insert({ conversa_id: conversaId, pergunta, sugestao: texto }).select("id, codigo").single();
+
   const msg = `💬 *${nome}* · ${canal} ${conexao.nome || ""}${contato.telefone ? `\n📱 ${contato.telefone}` : ""}
-*Cliente:* ${daCliente.join(" / ").slice(0, 700)}
+*Cliente:* ${pergunta}
 
 ✍️ *Sugestão de resposta:*
-${texto}`;
+${texto}
+
+👉 Responda esta mensagem com *aprovado* ou *não* (ou *não: resposta certa*) · #S${reg?.codigo ?? ""}`;
 
   const token = await tokenDoNumero(cfg.numero);
   const grupo = await garantirGrupo(db, cfg, token);
-  await uaz("/send/text", { token, body: { number: grupo, text: msg } });
-  return { enviada: true };
+  const enviado = await uaz("/send/text", { token, body: { number: grupo, text: msg } });
+  const idMsg = enviado?.messageid || enviado?.id || enviado?.key?.id || enviado?.message?.messageid || null;
+  if (reg && idMsg) await db.from("atendimento_sugestoes").update({ grupo_msg_id: String(idMsg) }).eq("id", reg.id);
+  return { enviada: true, codigo: reg?.codigo };
+}
+
+// ---------- aprovação no grupo ----------
+const semAcento = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+
+function decisao(texto: string): { status: "aprovada" | "rejeitada" | "corrigida"; correcao?: string } | null {
+  const t = texto.replace(/#S\d+/gi, "").trim();
+  const n = semAcento(t);
+  if (/^(aprovad|aprovo|sim\b|ok\b|pode\b|👍|✅)/.test(n)) return { status: "aprovada" };
+  if (/^(nao|reprovad|rejeitad|👎|❌)/.test(n)) {
+    const resto = t.replace(/^\s*(n[ãa]o|reprovad[oa]|rejeitad[oa]|👎|❌)\s*[:,\-–]?\s*/i, "").trim();
+    return resto.length >= 8 ? { status: "corrigida", correcao: resto } : { status: "rejeitada" };
+  }
+  return null;
+}
+
+const textoDa = (m: any) => String(m?.text || m?.content?.text || m?.content || m?.body || m?.message?.conversation || "");
+
+// Lê as respostas do grupo e grava na base de conhecimento o que foi aprovado ou corrigido.
+// Roda no máximo 1 vez por minuto (é chamado a cada evento do webhook).
+export async function lerAprovacoes(db: SupabaseClient, forcar = false) {
+  if (!UAZ_URL || !UAZ_ADMIN) return { ignorado: "faltam segredos" };
+  const cfg = await configuracao(db);
+  if (!cfg?.ativo || !cfg?.grupo_jid || !cfg?.numero) return { ignorado: "sem grupo" };
+  const { data: ctl } = await db.from("atendimento_integracoes_tokens").select("valor").eq("chave", "sugestoes_leitura").maybeSingle();
+  const ultima = Number((ctl?.valor as any)?.em || 0);
+  if (!forcar && Date.now() - ultima < 60_000) return { ignorado: "lido há pouco" };
+  await db.from("atendimento_integracoes_tokens").upsert({ chave: "sugestoes_leitura", valor: { em: Date.now() }, atualizado_em: new Date().toISOString() });
+
+  const desde = new Date(Date.now() - 3 * 24 * 3600_000).toISOString();
+  const { data: pendentes } = await db.from("atendimento_sugestoes").select("*").eq("status", "aguardando").gte("criado_em", desde);
+  if (!pendentes?.length) return { pendentes: 0 };
+
+  const token = await tokenDoNumero(cfg.numero);
+  const r = await uaz("/message/find", { token, body: { chatid: cfg.grupo_jid, limit: 100 } });
+  const msgs: any[] = (Array.isArray(r) ? r : (r?.messages || r?.data || [])).filter((m: any) => !m?.fromMe);
+  msgs.sort((a, b) => Number(a?.messageTimestamp || 0) - Number(b?.messageTimestamp || 0));
+
+  let decididas = 0;
+  for (const m of msgs) {
+    const texto = textoDa(m);
+    const d = texto && decisao(texto);
+    if (!d) continue;
+    const bruto = JSON.stringify(m);
+    const codigo = texto.match(/#S(\d+)/i)?.[1];
+    const alvo = pendentes.find((s: any) => s.status === "aguardando" && ((s.grupo_msg_id && bruto.includes(s.grupo_msg_id)) || (codigo && String(s.codigo) === codigo)));
+    if (!alvo) continue;
+    alvo.status = d.status;
+
+    let conhecimentoId: string | null = null;
+    const resposta = d.status === "corrigida" ? d.correcao! : d.status === "aprovada" ? alvo.sugestao : null;
+    if (resposta) {
+      const { data: k } = await db.from("atendimento_conhecimento").insert({
+        assunto: `Aprovada no grupo: ${alvo.pergunta.slice(0, 60)}`, pergunta: alvo.pergunta, resposta,
+        exemplos_mensagem_ids: [], vezes_encontrada: 1, status: "aprovada", modo: "sugerir", atualizado_em: new Date().toISOString(),
+      }).select("id").single();
+      conhecimentoId = k?.id || null;
+    }
+    await db.from("atendimento_sugestoes").update({
+      status: d.status, resposta_final: resposta, conhecimento_id: conhecimentoId, decidido_em: new Date().toISOString(),
+    }).eq("id", alvo.id);
+    decididas++;
+    const aviso = d.status === "rejeitada" ? `❌ #S${alvo.codigo} marcada como rejeitada.` : `✅ #S${alvo.codigo} gravada na base de conhecimento${d.status === "corrigida" ? " com a sua correção" : ""}.`;
+    await uaz("/send/text", { token, body: { number: cfg.grupo_jid, text: aviso } }).catch((e) => console.warn("[sugestao] aviso", e instanceof Error ? e.message : e));
+  }
+  return { pendentes: pendentes.length, decididas };
 }

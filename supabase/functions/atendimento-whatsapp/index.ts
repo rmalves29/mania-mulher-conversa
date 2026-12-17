@@ -2,7 +2,7 @@
 // Ações: criar, qrcode, status, importar, desconectar (só admin), enviar e midia (equipe).
 // Os tokens das instâncias ficam em atendimento_conexoes_tokens, que só o servidor lê.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
-import { sugerirResposta } from "../_shared/sugestao-ia.ts";
+import { lerAprovacoes, sugerirResposta } from "../_shared/sugestao-ia.ts";
 import { processarHistoricoEmLote } from "../_shared/whatsapp-processar.ts";
 import { baixarMidia, BUCKET } from "../_shared/whatsapp-midia.ts";
 import { apagarConexao } from "../_shared/apagar-conexao.ts";
@@ -75,7 +75,7 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const acao = String(body.acao || "");
 
-    if (["criar", "qrcode", "status", "desconectar", "importar", "historico_status", "excluir", "testar_sugestao"].includes(acao) && !admin) {
+    if (["criar", "qrcode", "status", "desconectar", "importar", "historico_status", "excluir", "testar_sugestao", "ler_aprovacoes"].includes(acao) && !admin) {
       return json({ error: "Só o administrador gerencia conexões." }, 403);
     }
 
@@ -203,6 +203,8 @@ Deno.serve(async (req) => {
       if (!/^[0-9a-f-]{36}$/i.test(conversaId)) return json({ error: "Conversa inválida." }, 400);
       return json(await sugerirResposta(db, conversaId, "", { esperar: false }));
     }
+
+    if (acao === "ler_aprovacoes") return json(await lerAprovacoes(db, true));
 
     if (acao === "excluir") {
       // Desliga o número na UAZ (sem travar se já estiver fora) e apaga a conexão com todas as conversas.
