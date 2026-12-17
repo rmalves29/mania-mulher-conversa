@@ -2,6 +2,7 @@
 // Ações: criar, qrcode, status, importar, desconectar (só admin), enviar e midia (equipe).
 // Os tokens das instâncias ficam em atendimento_conexoes_tokens, que só o servidor lê.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
+import { sugerirResposta } from "../_shared/sugestao-ia.ts";
 import { processarHistoricoEmLote } from "../_shared/whatsapp-processar.ts";
 import { baixarMidia, BUCKET } from "../_shared/whatsapp-midia.ts";
 import { apagarConexao } from "../_shared/apagar-conexao.ts";
@@ -74,7 +75,7 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const acao = String(body.acao || "");
 
-    if (["criar", "qrcode", "status", "desconectar", "importar", "historico_status", "excluir"].includes(acao) && !admin) {
+    if (["criar", "qrcode", "status", "desconectar", "importar", "historico_status", "excluir", "testar_sugestao"].includes(acao) && !admin) {
       return json({ error: "Só o administrador gerencia conexões." }, 403);
     }
 
@@ -194,6 +195,13 @@ Deno.serve(async (req) => {
       if (erroSalvar) throw erroSalvar;
       if (erros.length) console.error("[importar] erros", erros.slice(0, 5));
       return json({ conversas: maisMensagens ? 0 : chats.length, mensagens, pedidos_historico: pedidos, proximo, mensagem_offset: proximaMensagem, historico_completo: false });
+    }
+
+    // Gera agora a sugestão da IA de uma conversa e manda para o grupo (teste do admin)
+    if (acao === "testar_sugestao") {
+      const conversaId = String(body.conversa_id || "");
+      if (!/^[0-9a-f-]{36}$/i.test(conversaId)) return json({ error: "Conversa inválida." }, 400);
+      return json(await sugerirResposta(db, conversaId, "", { esperar: false }));
     }
 
     if (acao === "excluir") {

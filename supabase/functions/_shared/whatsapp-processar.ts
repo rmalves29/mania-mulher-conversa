@@ -223,6 +223,7 @@ export async function processarEvento(db: SupabaseClient, p: any, conexaoId: str
         aguardando_resposta_desde: conversa.aguardando_resposta_desde || quando,
         status: conversa.status === "finalizado" ? "novo" : conversa.status === "aguardando_cliente" ? "em_atendimento" : conversa.status,
       }).eq("id", conversa.id);
+      if (gravada) return ok({ sugerir: { conversa_id: conversa.id, mensagem_id: gravada.id } });
     } else {
       const { data: aberto } = await db.from("atendimento_atendimentos").select("id, primeira_resposta_em").eq("conversa_id", conversa.id).is("finalizado_em", null).limit(1).maybeSingle();
       if (aberto && !aberto.primeira_resposta_em) await db.from("atendimento_atendimentos").update({ primeira_resposta_em: quando }).eq("id", aberto.id);
