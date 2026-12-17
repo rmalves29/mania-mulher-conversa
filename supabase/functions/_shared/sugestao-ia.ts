@@ -91,7 +91,7 @@ async function gemini(prompt: string, comoJson = false): Promise<string> {
 function montarPrompt(conhecimento: any[], rapidas: any[], historico: any[], nome: string) {
   const base = conhecimento.map((k) => `- ${k.assunto}: P: ${k.pergunta} | R: ${k.resposta}`).join("\n");
   const atalhos = rapidas.map((r) => `- ${r.atalho}: ${r.texto}`).join("\n");
-  const conversa = historico.map((m) => `${m.direcao === "cliente" ? "CLIENTE" : "LOJA"}: ${m.texto || `[${m.tipo}]`}`).join("\n");
+  const conversa = historico.map((m) => `${m.direcao === "cliente" ? "CLIENTE" : "LOJA"}: ${String(m.texto || "").replace(/https?:\/\/\S+/g, "[link]") || `[${m.tipo}]`}`).join("\n");
   return `Você é atendente da Mania de Mulher (acessórios e semijoias banhadas, fábrica em Belo Horizonte).
 Escreva UMA sugestão de resposta para a atendente enviar à cliente ${nome || ""}, em português do Brasil, tom simpático e direto (como no WhatsApp, pode chamar de "amiga"), no máximo 4 frases.
 Regras:
@@ -99,6 +99,8 @@ Regras:
 - Se precisar de dado que não está na conversa (CEP, número do pedido, foto), peça.
 - Se for troca, explique o processo da base. Se for urgência, diga que vai tentar priorizar sem garantir.
 - Nunca use a palavra "brinde" (use "presente").
+- Para combinar com roupa/vestido, siga o GUIA DE CORES da base. Se ainda não souber o tipo de peça ou dourado/prata, pergunte isso na resposta, mas já mande opções do guia.
+- Em "buscar", prefira os NOMES DOS KITS citados na base (ex.: "Londres", "Jessy", "Josy", "Liz", "Scarlat", "Rainha", "Manhattan"); use cores só se não houver kit indicado.
 - Se a cliente pedir sugestão de peças (ex.: "o que combina com marsala", "tem colar dourado?", "quero algo para vestido verde"), use seu conhecimento de moda para escolher cores e tipos de peça que combinam e coloque em "buscar" de 1 a 3 termos curtos que apareçam no NOME dos produtos (ex.: "Dourado", "Nude", "Verde Oliva", "Pérola", "Kit"). Nesse caso a resposta deve dizer que vai mandar algumas opções.
 - Se a última mensagem não pede resposta (ex.: "ok", "obrigada", figurinha), use "resposta": "SEM_SUGESTAO".
 Responda SOMENTE com JSON no formato {"resposta": "texto da mensagem", "buscar": ["termo"]} (buscar vazio quando não for pedido de produto).
@@ -165,7 +167,10 @@ export async function sugerirResposta(db: SupabaseClient, conversaId: string, me
 
   // Mensagens da cliente desde a última resposta da loja
   const daCliente: string[] = [];
-  for (let i = hist.length - 1; i >= 0 && hist[i].direcao === "cliente"; i--) daCliente.unshift(hist[i].texto || `[${hist[i].tipo}]`);
+  for (let i = hist.length - 1; i >= 0 && hist[i].direcao === "cliente"; i--) {
+    const t = String(hist[i].texto || "").replace(/https?:\/\/\S+/g, "").trim();
+    if (t || hist[i].tipo !== "texto") daCliente.unshift(t || `[${hist[i].tipo}]`);
+  }
 
   const canal = conexao.canal === "instagram" ? "Instagram" : "WhatsApp";
   const pergunta = daCliente.join(" / ").slice(0, 700);
