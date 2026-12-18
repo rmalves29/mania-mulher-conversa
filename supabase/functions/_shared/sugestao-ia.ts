@@ -132,9 +132,9 @@ Regras:
 - Se a última mensagem não pede resposta (ex.: "ok", "obrigada", figurinha), use "resposta": "SEM_SUGESTAO".
 - Se a cliente reclamar, estiver irritada, citar Procon/Reclame Aqui/lei do consumidor, pedir reembolso/estorno, relatar defeito ou se os DADOS CONSULTADOS não resolverem a dúvida (ex.: troca aguardando análise há dias, pedido atrasado, não encontrado), marque "encaminhar": true e explique em "motivo" o que a atendente precisa ver. Mesmo assim escreva uma resposta acolhedora dizendo que vai verificar.
 - Responda exatamente o que a cliente perguntou agora, de forma curta. Não misture regras de outros assuntos que ela não pediu (ex.: não fale de urgência/prioridade de envio se ela só perguntou horário).
-- Para localizar pedido, peça o E-MAIL usado na compra e o NOME COMPLETO da cliente. Não peça CPF.
+- Se a cliente quiser retirar/buscar peça no sábado (ou domingo/feriado): diga que não abrimos aos sábados e que vai verificar com a equipe se a peça fica pronta para retirar ainda hoje; marque "encaminhar": true com motivo "retirada no sábado — ver se a peça fica pronta para retirar hoje".\n- Para localizar pedido, peça o E-MAIL usado na compra e o NOME COMPLETO da cliente. Não peça CPF.
 - Peças personalizadas não têm troca nem devolução. Peças podem ser trocadas ou devolvidas em até 7 dias corridos após o recebimento, pelo Troque Fácil.
-Responda SOMENTE com JSON no formato {"resposta": "texto da mensagem", "encaminhar": false, "motivo": "", "buscar": [{"kit": "nome do kit ou vazio", "cor": "cor do ACESSÓRIO"}]} (buscar vazio quando não for pedido de produto). A "cor" é sempre a do acessório indicada no guia (ex.: vestido pink → {"kit": "Rainha", "cor": "Esmeralda"} e {"kit": "Scarlat", "cor": "Azul"}), nunca a cor do vestido.
+Responda SOMENTE com JSON no formato {"resposta": "texto da mensagem", "encaminhar": false, "motivo": "", "resumo": "quando encaminhar: resumo da conversa em 2-3 frases para a atendente (o que a cliente quer, pedido/peças, o que já foi combinado)", "buscar": [{"kit": "nome do kit ou vazio", "cor": "cor do ACESSÓRIO"}]} (buscar vazio quando não for pedido de produto). A "cor" é sempre a do acessório indicada no guia (ex.: vestido pink → {"kit": "Rainha", "cor": "Esmeralda"} e {"kit": "Scarlat", "cor": "Azul"}), nunca a cor do vestido.
 
 BASE DE CONHECIMENTO:
 ${base || "(vazia)"}
@@ -147,6 +147,35 @@ ${consultas || "(nenhuma consulta para esta mensagem)"}
 
 CONVERSA (mais antiga para a mais recente):
 ${conversa}`;
+}
+
+// Encaminha a conversa para uma atendente cadastrada, com o resumo da IA como nota interna.
+// Escolhe a atendente já responsável; senão a ativa (de preferência online) com menos conversas abertas.
+async function encaminharConversa(db: SupabaseClient, conversaId: string, motivo: string, resumo: string) {
+  const { data: conv } = await db.from("atendimento_conversas").select("atendente_id").eq("id", conversaId).single();
+  let para: { id: string; nome: string } | null = null;
+  if (conv?.atendente_id) {
+    const { data } = await db.from("atendimento_atendentes").select("id, nome").eq("id", conv.atendente_id).eq("ativo", true).maybeSingle();
+    para = data;
+  }
+  if (!para) {
+    const { data: todas } = await db.from("atendimento_atendentes").select("id, nome, papel, online").eq("ativo", true);
+    const cand = await Promise.all((todas || []).map(async (a: any) => {
+      const { count } = await db.from("atendimento_conversas").select("id", { count: "exact", head: true }).eq("atendente_id", a.id).in("status", ["novo", "em_atendimento"]);
+      return { ...a, abertas: count || 0 };
+    }));
+    cand.sort((a: any, b: any) => (Number(b.online) - Number(a.online)) || (Number(a.papel === "admin") - Number(b.papel === "admin")) || (a.abertas - b.abertas));
+    para = cand[0] || null;
+  }
+  const nota = `🤖 Encaminhado pela IA — ${motivo}\n\nResumo: ${resumo}`;
+  await db.from("atendimento_mensagens").insert({ conversa_id: conversaId, direcao: "ia", origem: "automatica", tipo: "texto", texto: nota, nota_interna: true, enviada_em: new Date().toISOString() });
+  if (para) {
+    if (conv?.atendente_id !== para.id) {
+      await db.from("atendimento_conversas").update({ atendente_id: para.id }).eq("id", conversaId);
+      await db.from("atendimento_transferencias").insert({ conversa_id: conversaId, de_atendente_id: conv?.atendente_id || null, para_atendente_id: para.id, nota });
+    }
+  }
+  return para?.nome || null;
 }
 
 // Transcreve áudio da cliente com o Gemini e guarda em atendimento_mensagens.transcricao
@@ -233,7 +262,7 @@ async function gerarEEnviar(db: SupabaseClient, cfg: any, conversaId: string, hi
   const textoRecente = hist.slice(-6).filter((m: any) => m.direcao === "cliente").map((m: any) => m.texto || "").join(" ");
   const consultas = conexao.canal === "instagram" ? "" : await consultarCliente(db, contato.telefone || null, textoRecente);
   const bruto = await gemini(montarPrompt(conhecimento || [], rapidas || [], hist, nome, consultas), true);
-  let saida: { resposta?: string; encaminhar?: boolean; motivo?: string; buscar?: Array<string | { kit?: string; cor?: string }> } = {};
+  let saida: { resposta?: string; encaminhar?: boolean; motivo?: string; resumo?: string; buscar?: Array<string | { kit?: string; cor?: string }> } = {};
   try { saida = JSON.parse(bruto.replace(/^```(?:json)?|```$/g, "").trim()); } catch { saida = { resposta: bruto }; }
   let texto = String(saida.resposta || "").trim();
   if (!texto || texto.includes("SEM_SUGESTAO")) { await db.from("atendimento_sugestoes").update({ status: "rejeitada", pergunta: "(sem sugestão)", sugestao: "SEM_SUGESTAO" }).eq("id", reg.id); return { ignorado: "sem sugestão" }; }
@@ -260,6 +289,11 @@ async function gerarEEnviar(db: SupabaseClient, cfg: any, conversaId: string, hi
   const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
   if (produtos.length) texto += "\n\n" + produtos.map((p) => `• ${p.nome} – ${brl(p.preco)}\n${p.url}`).join("\n");
 
+  let encaminhadaPara: string | null = null;
+  if (saida.encaminhar) {
+    try { encaminhadaPara = await encaminharConversa(db, conversaId, saida.motivo || "verificar o caso", saida.resumo || ""); }
+    catch (e) { console.warn("[sugestao] encaminhar", e instanceof Error ? e.message : e); }
+  }
   // Mensagens da cliente desde a última resposta da loja
   const daCliente: string[] = [];
   for (let i = hist.length - 1; i >= 0 && hist[i].direcao === "cliente"; i--) {
@@ -274,7 +308,7 @@ async function gerarEEnviar(db: SupabaseClient, cfg: any, conversaId: string, hi
   const msg = `💬 *${nome}* · ${canal} ${conexao.nome || ""}${contato.telefone ? `\n📱 ${contato.telefone}` : ""}
 *Cliente:* ${pergunta}
 
-${saida.encaminhar ? `⚠️ *ENCAMINHAR PARA ATENDENTE:* ${saida.motivo || "verificar o caso"}\n\n` : ""}${consultas ? `🔎 *Consultado:* ${consultas.includes("TROQUE FÁCIL") ? "Troque Fácil " : ""}${consultas.includes("SHOPIFY") ? "Shopify" : ""}\n\n` : ""}✍️ *Sugestão de resposta:*
+${saida.encaminhar ? `⚠️ *ENCAMINHADO${encaminhadaPara ? ` PARA ${encaminhadaPara.toUpperCase()}` : " PARA ATENDENTE"}:* ${saida.motivo || "verificar o caso"}${saida.resumo ? `\n📝 *Resumo:* ${saida.resumo}` : ""}\n\n` : ""}${consultas ? `🔎 *Consultado:* ${consultas.includes("TROQUE FÁCIL") ? "Troque Fácil " : ""}${consultas.includes("SHOPIFY") ? "Shopify" : ""}\n\n` : ""}✍️ *Sugestão de resposta:*
 ${texto}
 
 👉 Responda esta mensagem com *aprovado* ou *não* (ou *não: resposta certa*) · #S${reg?.codigo ?? ""}`;
