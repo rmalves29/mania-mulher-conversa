@@ -78,25 +78,38 @@ export function variacoesTelefone(fone: string) {
 }
 
 // Últimos pedidos da cliente na Shopify pelo telefone (para a IA responder status e rastreio)
+const CAMPOS_PEDIDO = `name createdAt cancelledAt displayFinancialStatus displayFulfillmentStatus
+      totalPriceSet { shopMoney { amount } }
+      lineItems(first: 6) { nodes { title quantity } }
+      fulfillments(first: 2) { displayStatus createdAt trackingInfo(first: 1) { number url company } }`;
+
+function resumoPedido(o: any) {
+  return {
+    pedido: o.name, data: String(o.createdAt || "").slice(0, 10), cancelado: !!o.cancelledAt,
+    pagamento: o.displayFinancialStatus, envio: o.displayFulfillmentStatus,
+    total: Number(o.totalPriceSet?.shopMoney?.amount || 0),
+    itens: (o.lineItems?.nodes || []).map((i: any) => `${i.quantity}x ${i.title}`).join(", "),
+    rastreio: (o.fulfillments || []).map((f: any) => ({ status: f.displayStatus, postado_em: String(f.createdAt || "").slice(0, 10),
+      codigo: f.trackingInfo?.[0]?.number || null, link: f.trackingInfo?.[0]?.url || null })),
+  };
+}
+
+// Pedidos pela busca da Shopify: número do pedido ("name:#1234") ou e-mail ("email:x@y")
+export async function pedidosPorBusca(db: SupabaseClient, busca: string) {
+  const l = await lojaShopify(db);
+  const r = await gql(l, `query($q: String!) { orders(first: 3, query: $q, sortKey: CREATED_AT, reverse: true) { nodes { ${CAMPOS_PEDIDO} } } }`, { q: busca });
+  return (r.data?.orders?.nodes || []).map(resumoPedido);
+}
+
 export async function pedidosPorTelefone(db: SupabaseClient, fone: string) {
   const l = await lojaShopify(db);
   const Q = `query($q: String!) { customers(first: 1, query: $q) { nodes { firstName numberOfOrders
-    orders(first: 3, sortKey: CREATED_AT, reverse: true) { nodes { name createdAt cancelledAt displayFinancialStatus displayFulfillmentStatus
-      totalPriceSet { shopMoney { amount } }
-      lineItems(first: 6) { nodes { title quantity } }
-      fulfillments(first: 2) { displayStatus createdAt trackingInfo(first: 1) { number url company } } } } } } }`;
+    orders(first: 3, sortKey: CREATED_AT, reverse: true) { nodes { ${CAMPOS_PEDIDO} } } } } }`;
   for (const v of variacoesTelefone(fone)) {
     const r = await gql(l, Q, { q: `phone:${v}` });
     const c = r.data?.customers?.nodes?.[0];
     if (!c) continue;
-    return (c.orders?.nodes || []).map((o: any) => ({
-      pedido: o.name, data: String(o.createdAt || "").slice(0, 10), cancelado: !!o.cancelledAt,
-      pagamento: o.displayFinancialStatus, envio: o.displayFulfillmentStatus,
-      total: Number(o.totalPriceSet?.shopMoney?.amount || 0),
-      itens: (o.lineItems?.nodes || []).map((i: any) => `${i.quantity}x ${i.title}`).join(", "),
-      rastreio: (o.fulfillments || []).map((f: any) => ({ status: f.displayStatus, postado_em: String(f.createdAt || "").slice(0, 10),
-        codigo: f.trackingInfo?.[0]?.number || null, link: f.trackingInfo?.[0]?.url || null })),
-    }));
+    return (c.orders?.nodes || []).map(resumoPedido);
   }
   return [];
 }

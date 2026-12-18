@@ -1,7 +1,7 @@
 // Consultas que a IA faz antes de sugerir resposta: pedidos na Shopify e trocas no Troque Fácil.
 // Só leitura. Os dados entram no prompt da IA e nunca são enviados direto para a cliente.
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
-import { pedidosPorTelefone, variacoesTelefone } from "./shopify.ts";
+import { pedidosPorBusca, pedidosPorTelefone, variacoesTelefone } from "./shopify.ts";
 
 export const TROQUE_FACIL_URL = "https://troquefacil.maniadmulher.com/";
 
@@ -41,15 +41,29 @@ export async function consultarCliente(db: SupabaseClient, telefone: string | nu
     } catch (e) { console.warn("[consulta] troque fácil", e instanceof Error ? e.message : e); }
   }
 
-  if (falaDePedido.test(textoCliente) || falaDeTroca.test(textoCliente)) {
+  // A cliente informou número do pedido, e-mail ou CPF na conversa: busca por eles também
+  const numPedido = textoCliente.match(/(?:#|pedido\s*(?:n[ºo°.]*\s*)?)(\d{4,6})\b/i)?.[1];
+  const email = textoCliente.match(/[\w.+-]+@[\w-]+\.[\w.]+/)?.[0];
+  const cpf = textoCliente.replace(/[.\-]/g, "").match(/\b\d{11}\b/)?.[0];
+  const temIdentificador = !!(numPedido || email || cpf);
+
+  if (falaDePedido.test(textoCliente) || falaDeTroca.test(textoCliente) || temIdentificador) {
     try {
-      const pedidos = await pedidosPorTelefone(db, telefone);
+      let pedidos: any[] = [];
+      if (numPedido) pedidos = await pedidosPorBusca(db, `name:#${numPedido}`);
+      if (!pedidos.length && email) pedidos = await pedidosPorBusca(db, `email:${email}`);
+      if (!pedidos.length && cpf) {
+        // CPF não é pesquisável na Shopify: tenta achar o número do pedido pelas trocas já abertas com esse CPF
+        const { data: rr } = await db.from("return_requests").select("order_number").eq("cpf", cpf).not("order_number", "is", null).order("created_at", { ascending: false }).limit(1);
+        if (rr?.[0]?.order_number) pedidos = await pedidosPorBusca(db, `name:#${String(rr[0].order_number).replace(/\D/g, "")}`);
+      }
+      if (!pedidos.length) pedidos = await pedidosPorTelefone(db, telefone);
       if (pedidos.length) {
         partes.push("PEDIDOS NA SHOPIFY (últimos 3):\n" + pedidos.map((p: any) =>
           `- Pedido ${p.pedido} de ${p.data} · R$ ${p.total.toFixed(2)} · pagamento: ${p.pagamento} · envio: ${p.envio}${p.cancelado ? " · CANCELADO" : ""} · itens: ${p.itens}` +
           (p.rastreio.length ? " · " + p.rastreio.map((f: any) => `envio ${f.status} em ${f.postado_em}${f.codigo ? `, rastreio ${f.codigo}` : ""}${f.link ? ` (${f.link})` : ""}`).join("; ") : " · ainda sem rastreio")).join("\n"));
       } else {
-        partes.push("PEDIDOS NA SHOPIFY: nenhum pedido encontrado com o telefone desta cliente (pode ter comprado com outro número, pela live/Cartzy ou pelo WhatsApp). Peça o número do pedido ou o CPF.");
+        partes.push("PEDIDOS NA SHOPIFY: nenhum pedido encontrado com o telefone desta cliente (pode ter comprado com outro número, pela live/Cartzy ou pelo WhatsApp). Peça o NÚMERO DO PEDIDO (vem no e-mail de confirmação) ou o E-MAIL usado na compra — com CPF a Shopify não consegue buscar.");
       }
     } catch (e) { console.warn("[consulta] shopify", e instanceof Error ? e.message : e); }
   }
