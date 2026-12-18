@@ -66,3 +66,37 @@ export async function buscarProdutos(db: SupabaseClient, termo: string, limite =
     imagem: p.featuredImage?.url || null, imagemGrande: p.featuredImage?.grande || null, url: p.onlineStoreUrl || `${base}/products/${p.handle}`,
   }));
 }
+
+// Variações do telefone: com e sem o nono dígito, com e sem +55
+export function variacoesTelefone(fone: string) {
+  const d = String(fone || "").replace(/\D/g, "");
+  const local = d.startsWith("55") ? d.slice(2) : d;
+  const set = new Set<string>([local]);
+  if (local.length === 11 && local[2] === "9") set.add(local.slice(0, 2) + local.slice(3));
+  if (local.length === 10) set.add(local.slice(0, 2) + "9" + local.slice(2));
+  return [...set].flatMap((v) => [`+55${v}`, v]);
+}
+
+// Últimos pedidos da cliente na Shopify pelo telefone (para a IA responder status e rastreio)
+export async function pedidosPorTelefone(db: SupabaseClient, fone: string) {
+  const l = await lojaShopify(db);
+  const Q = `query($q: String!) { customers(first: 1, query: $q) { nodes { firstName numberOfOrders
+    orders(first: 3, sortKey: CREATED_AT, reverse: true) { nodes { name createdAt cancelledAt displayFinancialStatus displayFulfillmentStatus
+      totalPriceSet { shopMoney { amount } }
+      lineItems(first: 6) { nodes { title quantity } }
+      fulfillments(first: 2) { displayStatus createdAt trackingInfo(first: 1) { number url company } } } } } } }`;
+  for (const v of variacoesTelefone(fone)) {
+    const r = await gql(l, Q, { q: `phone:${v}` });
+    const c = r.data?.customers?.nodes?.[0];
+    if (!c) continue;
+    return (c.orders?.nodes || []).map((o: any) => ({
+      pedido: o.name, data: String(o.createdAt || "").slice(0, 10), cancelado: !!o.cancelledAt,
+      pagamento: o.displayFinancialStatus, envio: o.displayFulfillmentStatus,
+      total: Number(o.totalPriceSet?.shopMoney?.amount || 0),
+      itens: (o.lineItems?.nodes || []).map((i: any) => `${i.quantity}x ${i.title}`).join(", "),
+      rastreio: (o.fulfillments || []).map((f: any) => ({ status: f.displayStatus, postado_em: String(f.createdAt || "").slice(0, 10),
+        codigo: f.trackingInfo?.[0]?.number || null, link: f.trackingInfo?.[0]?.url || null })),
+    }));
+  }
+  return [];
+}

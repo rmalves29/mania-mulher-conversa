@@ -1,0 +1,57 @@
+// Consultas que a IA faz antes de sugerir resposta: pedidos na Shopify e trocas no Troque Fácil.
+// Só leitura. Os dados entram no prompt da IA e nunca são enviados direto para a cliente.
+import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
+import { pedidosPorTelefone, variacoesTelefone } from "./shopify.ts";
+
+export const TROQUE_FACIL_URL = "https://troquefacil.maniadmulher.com/";
+
+const STATUS_TROCA: Record<string, string> = {
+  rascunho: "rascunho (a cliente começou e não terminou a solicitação)",
+  aguardando_analise: "aguardando análise da equipe",
+  aprovada: "aprovada (a cliente precisa postar/enviar as peças)",
+  recebida: "peças recebidas na loja",
+  concluida: "concluída",
+  cancelada: "cancelada",
+};
+
+const falaDePedido = /(pedido|rastrei|chegou|chega|entreg|enviad|envio|despach|postad|correio|c[oó]digo|status|nota fiscal|demora|atras)/i;
+const falaDeTroca = /(troca|trocar|devolv|devolu|estorno|reembols|cupom de troca|vale|troque f[aá]cil|protocolo|defeito|quebr)/i;
+
+export async function consultarCliente(db: SupabaseClient, telefone: string | null, textoCliente: string) {
+  const partes: string[] = [];
+  if (!telefone) return "";
+
+  if (falaDeTroca.test(textoCliente)) {
+    try {
+      const fones = variacoesTelefone(telefone).map((v) => v.replace(/\D/g, "")).flatMap((v) => [v, `55${v}`]);
+      const { data } = await db.from("return_requests")
+        .select("protocol, order_number, status, created_at, deadline_at, coupon_code, refund_amount, posting_code, tracking_code, reversa_status, is_exception, completed_at, customer_phone")
+        .order("created_at", { ascending: false }).limit(50)
+        .or(fones.map((f) => `customer_phone.ilike.%${f.slice(-4)}`).join(","));
+      const minhas = (data || []).filter((r: any) => fones.some((f) => String(r.customer_phone || "").replace(/\D/g, "").endsWith(f.slice(-8)))).slice(0, 3);
+      if (minhas.length) {
+        partes.push("TROQUE FÁCIL (solicitações desta cliente, da mais nova para a mais antiga):\n" + minhas.map((r: any) =>
+          `- Protocolo ${r.protocol || "?"} · pedido ${r.order_number || "?"} · status: ${STATUS_TROCA[r.status] || r.status} · aberta em ${String(r.created_at).slice(0, 10)}` +
+          (r.deadline_at ? ` · prazo ${r.deadline_at}` : "") + (r.posting_code ? ` · código de postagem ${r.posting_code}` : "") +
+          (r.reversa_status ? ` · reversa: ${r.reversa_status}` : "") + (r.coupon_code ? ` · cupom gerado ${r.coupon_code}` : "") +
+          (r.refund_amount ? ` · reembolso R$ ${r.refund_amount}` : "") + (r.completed_at ? ` · concluída em ${String(r.completed_at).slice(0, 10)}` : "")).join("\n"));
+      } else {
+        partes.push(`TROQUE FÁCIL: nenhuma solicitação encontrada com o telefone desta cliente. Para abrir a troca/devolução ela usa ${TROQUE_FACIL_URL}`);
+      }
+    } catch (e) { console.warn("[consulta] troque fácil", e instanceof Error ? e.message : e); }
+  }
+
+  if (falaDePedido.test(textoCliente) || falaDeTroca.test(textoCliente)) {
+    try {
+      const pedidos = await pedidosPorTelefone(db, telefone);
+      if (pedidos.length) {
+        partes.push("PEDIDOS NA SHOPIFY (últimos 3):\n" + pedidos.map((p: any) =>
+          `- Pedido ${p.pedido} de ${p.data} · R$ ${p.total.toFixed(2)} · pagamento: ${p.pagamento} · envio: ${p.envio}${p.cancelado ? " · CANCELADO" : ""} · itens: ${p.itens}` +
+          (p.rastreio.length ? " · " + p.rastreio.map((f: any) => `envio ${f.status} em ${f.postado_em}${f.codigo ? `, rastreio ${f.codigo}` : ""}${f.link ? ` (${f.link})` : ""}`).join("; ") : " · ainda sem rastreio")).join("\n"));
+      } else {
+        partes.push("PEDIDOS NA SHOPIFY: nenhum pedido encontrado com o telefone desta cliente (pode ter comprado com outro número, pela live/Cartzy ou pelo WhatsApp). Peça o número do pedido ou o CPF.");
+      }
+    } catch (e) { console.warn("[consulta] shopify", e instanceof Error ? e.message : e); }
+  }
+  return partes.join("\n\n");
+}

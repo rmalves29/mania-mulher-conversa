@@ -5,6 +5,7 @@
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import { buscarProdutos, type ProdutoShopify } from "./shopify.ts";
 import { baixarMidia, BUCKET } from "./whatsapp-midia.ts";
+import { consultarCliente } from "./consultas-cliente.ts";
 
 const UAZ_URL = (Deno.env.get("UAZAPI_URL") || "").replace(/\/+$/, "");
 const UAZ_ADMIN = Deno.env.get("UAZAPI_ADMIN_TOKEN") || "";
@@ -114,7 +115,7 @@ async function geminiUmaVez(prompt: string, comoJson: boolean): Promise<string> 
   return (j?.candidates?.[0]?.content?.parts || []).map((p: any) => p?.text || "").join("").trim();
 }
 
-function montarPrompt(conhecimento: any[], rapidas: any[], historico: any[], nome: string) {
+function montarPrompt(conhecimento: any[], rapidas: any[], historico: any[], nome: string, consultas = "") {
   const base = conhecimento.map((k) => `- ${k.assunto}: P: ${k.pergunta} | R: ${k.resposta}`).join("\n");
   const atalhos = rapidas.map((r) => `- ${r.atalho}: ${r.texto}`).join("\n");
   const conversa = historico.map((m) => `${m.direcao === "cliente" ? "CLIENTE" : "LOJA"}: ${String(m.texto || "").replace(/https?:\/\/\S+/g, "[link]") || `[${m.tipo}]`}`).join("\n");
@@ -129,13 +130,18 @@ Regras:
 - Em "buscar", use o NOME DO KIT + a COR indicada no guia (ex.: "Rainha Esmeralda", "Londres Oliva", "Josy Pink", "Manhattan Cristal"); todas as palavras do termo precisam estar no nome do produto. Use só a cor quando o guia não citar kit.
 - Se a cliente pedir sugestão de peças (ex.: "o que combina com marsala", "tem colar dourado?", "quero algo para vestido verde"), use seu conhecimento de moda para escolher cores e tipos de peça que combinam e coloque em "buscar" de 1 a 3 termos curtos que apareçam no NOME dos produtos (ex.: "Dourado", "Nude", "Verde Oliva", "Pérola", "Kit"). Nesse caso a resposta deve dizer que vai mandar algumas opções.
 - Se a última mensagem não pede resposta (ex.: "ok", "obrigada", figurinha), use "resposta": "SEM_SUGESTAO".
-Responda SOMENTE com JSON no formato {"resposta": "texto da mensagem", "buscar": [{"kit": "nome do kit ou vazio", "cor": "cor do ACESSÓRIO"}]} (buscar vazio quando não for pedido de produto). A "cor" é sempre a do acessório indicada no guia (ex.: vestido pink → {"kit": "Rainha", "cor": "Esmeralda"} e {"kit": "Scarlat", "cor": "Azul"}), nunca a cor do vestido.
+- Se a cliente reclamar, estiver irritada, citar Procon/Reclame Aqui/lei do consumidor, pedir reembolso/estorno, relatar defeito ou se os DADOS CONSULTADOS não resolverem a dúvida (ex.: troca aguardando análise há dias, pedido atrasado, não encontrado), marque "encaminhar": true e explique em "motivo" o que a atendente precisa ver. Mesmo assim escreva uma resposta acolhedora dizendo que vai verificar.
+- Peças personalizadas não têm troca nem devolução. Peças podem ser trocadas ou devolvidas em até 7 dias corridos após o recebimento, pelo Troque Fácil.
+Responda SOMENTE com JSON no formato {"resposta": "texto da mensagem", "encaminhar": false, "motivo": "", "buscar": [{"kit": "nome do kit ou vazio", "cor": "cor do ACESSÓRIO"}]} (buscar vazio quando não for pedido de produto). A "cor" é sempre a do acessório indicada no guia (ex.: vestido pink → {"kit": "Rainha", "cor": "Esmeralda"} e {"kit": "Scarlat", "cor": "Azul"}), nunca a cor do vestido.
 
 BASE DE CONHECIMENTO:
 ${base || "(vazia)"}
 
 RESPOSTAS RÁPIDAS DA LOJA:
 ${atalhos || "(nenhuma)"}
+
+DADOS CONSULTADOS NOS SISTEMAS (use para responder status de pedido, rastreio e troca; não invente nada além disso):
+${consultas || "(nenhuma consulta para esta mensagem)"}
 
 CONVERSA (mais antiga para a mais recente):
 ${conversa}`;
@@ -221,8 +227,10 @@ async function gerarEEnviar(db: SupabaseClient, cfg: any, conversaId: string, hi
     db.from("atendimento_respostas_rapidas").select("atalho, texto").eq("ativo", true).limit(100),
   ]);
 
-  const bruto = await gemini(montarPrompt(conhecimento || [], rapidas || [], hist, nome), true);
-  let saida: { resposta?: string; buscar?: Array<string | { kit?: string; cor?: string }> } = {};
+  const textoRecente = hist.slice(-6).filter((m: any) => m.direcao === "cliente").map((m: any) => m.texto || "").join(" ");
+  const consultas = conexao.canal === "instagram" ? "" : await consultarCliente(db, contato.telefone || null, textoRecente);
+  const bruto = await gemini(montarPrompt(conhecimento || [], rapidas || [], hist, nome, consultas), true);
+  let saida: { resposta?: string; encaminhar?: boolean; motivo?: string; buscar?: Array<string | { kit?: string; cor?: string }> } = {};
   try { saida = JSON.parse(bruto.replace(/^```(?:json)?|```$/g, "").trim()); } catch { saida = { resposta: bruto }; }
   let texto = String(saida.resposta || "").trim();
   if (!texto || texto.includes("SEM_SUGESTAO")) { await db.from("atendimento_sugestoes").update({ status: "rejeitada", pergunta: "(sem sugestão)", sugestao: "SEM_SUGESTAO" }).eq("id", reg.id); return { ignorado: "sem sugestão" }; }
@@ -263,7 +271,7 @@ async function gerarEEnviar(db: SupabaseClient, cfg: any, conversaId: string, hi
   const msg = `💬 *${nome}* · ${canal} ${conexao.nome || ""}${contato.telefone ? `\n📱 ${contato.telefone}` : ""}
 *Cliente:* ${pergunta}
 
-✍️ *Sugestão de resposta:*
+${saida.encaminhar ? `⚠️ *ENCAMINHAR PARA ATENDENTE:* ${saida.motivo || "verificar o caso"}\n\n` : ""}${consultas ? `🔎 *Consultado:* ${consultas.includes("TROQUE FÁCIL") ? "Troque Fácil " : ""}${consultas.includes("SHOPIFY") ? "Shopify" : ""}\n\n` : ""}✍️ *Sugestão de resposta:*
 ${texto}
 
 👉 Responda esta mensagem com *aprovado* ou *não* (ou *não: resposta certa*) · #S${reg?.codigo ?? ""}`;
