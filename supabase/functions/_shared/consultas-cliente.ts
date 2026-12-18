@@ -63,7 +63,7 @@ export async function consultarCliente(db: SupabaseClient, telefone: string | nu
           `- Pedido ${p.pedido} de ${p.data} · R$ ${p.total.toFixed(2)} · pagamento: ${p.pagamento} · envio: ${p.envio}${p.cancelado ? " · CANCELADO" : ""} · itens: ${p.itens}` +
           (p.rastreio.length ? " · " + p.rastreio.map((f: any) => `envio ${f.status} em ${f.postado_em}${f.codigo ? `, rastreio ${f.codigo}` : ""}${f.link ? ` (${f.link})` : ""}`).join("; ") : " · ainda sem rastreio")).join("\n"));
       } else {
-        partes.push("PEDIDOS NA SHOPIFY: nenhum pedido encontrado com o telefone desta cliente (pode ter comprado com outro número, pela live/Cartzy ou pelo WhatsApp). Peça o E-MAIL usado na compra (com ele a busca na Shopify encontra o pedido; com CPF não encontra).");
+        partes.push("PEDIDOS NA SHOPIFY: nenhum pedido encontrado com o telefone desta cliente (pode ter comprado com outro número, pela live/Cartzy ou pelo WhatsApp). Peça o E-MAIL usado na compra e o NOME COMPLETO da cliente (com o e-mail a busca na Shopify encontra o pedido; com CPF não encontra).");
       }
     } catch (e) { console.warn("[consulta] shopify", e instanceof Error ? e.message : e); }
   }
