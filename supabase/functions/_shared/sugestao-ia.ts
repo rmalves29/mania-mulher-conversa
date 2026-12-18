@@ -9,7 +9,7 @@ const UAZ_URL = (Deno.env.get("UAZAPI_URL") || "").replace(/\/+$/, "");
 const UAZ_ADMIN = Deno.env.get("UAZAPI_ADMIN_TOKEN") || "";
 const GEMINI_KEY = Deno.env.get("GEMINI_API_KEY") || "";
 const MODELO = Deno.env.get("GEMINI_MODELO") || "gemini-3.5-flash-lite";
-const ESPERA_MS = 25_000; // junta mensagens seguidas da cliente numa sugestão só
+const ESPERA_MS = 12_000; // junta mensagens seguidas da cliente numa sugestão só
 const CHAVE = "sugestoes_ia";
 
 const soDigitos = (v: unknown) => String(v ?? "").replace(/\D/g, "");
@@ -144,6 +144,23 @@ export async function sugerirResposta(db: SupabaseClient, conversaId: string, me
   const ultima = hist[hist.length - 1];
   if (!ultima || ultima.direcao !== "cliente") return { ignorado: "loja já respondeu" };
   if (opts.esperar !== false && ultima.id !== mensagemId) return { ignorado: "chegou mensagem mais nova" };
+  // Só áudio/figurinha sem texto: a IA não ouve áudio, não sugere
+  const textosCliente: string[] = [];
+  for (let i = hist.length - 1; i >= 0 && hist[i].direcao === "cliente"; i--) if (hist[i].tipo === "texto" && hist[i].texto) textosCliente.push(hist[i].texto);
+  if (!textosCliente.length) return { ignorado: "sem texto da cliente" };
+  // Trava: uma sugestão por mensagem (evita duplicar quando a varredura e o webhook disparam juntos)
+  const { data: trava, error: eTrava } = await db.from("atendimento_sugestoes")
+    .insert({ conversa_id: conversaId, mensagem_id: ultima.id, pergunta: "", sugestao: "" }).select("id, codigo").single();
+  if (eTrava || !trava) return { ignorado: "já sugerida" };
+  try {
+    return await gerarEEnviar(db, cfg, conversaId, hist, trava);
+  } catch (e) {
+    await db.from("atendimento_sugestoes").delete().eq("id", trava.id);
+    throw e;
+  }
+}
+
+async function gerarEEnviar(db: SupabaseClient, cfg: any, conversaId: string, hist: any[], reg: { id: string; codigo: number }) {
 
   const { data: conv } = await db.from("atendimento_conversas")
     .select("id, conexao_id, contato:atendimento_contatos(nome, telefone, instagram_usuario), conexao:atendimento_conexoes(nome, canal)")
@@ -161,7 +178,7 @@ export async function sugerirResposta(db: SupabaseClient, conversaId: string, me
   let saida: { resposta?: string; buscar?: Array<string | { kit?: string; cor?: string }> } = {};
   try { saida = JSON.parse(bruto.replace(/^```(?:json)?|```$/g, "").trim()); } catch { saida = { resposta: bruto }; }
   let texto = String(saida.resposta || "").trim();
-  if (!texto || texto.includes("SEM_SUGESTAO")) return { ignorado: "sem sugestão" };
+  if (!texto || texto.includes("SEM_SUGESTAO")) { await db.from("atendimento_sugestoes").update({ status: "rejeitada", pergunta: "(sem sugestão)", sugestao: "SEM_SUGESTAO" }).eq("id", reg.id); return { ignorado: "sem sugestão" }; }
 
   console.log("[sugestao] termos de busca:", JSON.stringify(saida.buscar || []));
   // Produtos da Shopify que combinam com o pedido da cliente (só com estoque)
@@ -194,8 +211,7 @@ export async function sugerirResposta(db: SupabaseClient, conversaId: string, me
 
   const canal = conexao.canal === "instagram" ? "Instagram" : "WhatsApp";
   const pergunta = daCliente.join(" / ").slice(0, 700);
-  const { data: reg } = await db.from("atendimento_sugestoes")
-    .insert({ conversa_id: conversaId, pergunta, sugestao: texto }).select("id, codigo").single();
+  await db.from("atendimento_sugestoes").update({ pergunta, sugestao: texto }).eq("id", reg.id);
 
   const msg = `💬 *${nome}* · ${canal} ${conexao.nome || ""}${contato.telefone ? `\n📱 ${contato.telefone}` : ""}
 *Cliente:* ${pergunta}
@@ -284,4 +300,30 @@ export async function lerAprovacoes(db: SupabaseClient, forcar = false) {
     await uaz("/send/text", { token, body: { number: cfg.grupo_jid, text: aviso } }).catch((e) => console.warn("[sugestao] aviso", e instanceof Error ? e.message : e));
   }
   return { pendentes: pendentes.length, decididas };
+}
+
+// Varredura: conversas em que a cliente escreveu há mais de 20 s e menos de 15 min e ainda não têm sugestão.
+// Garante a sugestão mesmo quando a tarefa em segundo plano do webhook é interrompida.
+export async function varrerPendentes(db: SupabaseClient) {
+  const cfg = await configuracao(db);
+  if (!cfg?.ativo || !GEMINI_KEY) return { ignorado: "desligado" };
+  const { data: ctl } = await db.from("atendimento_integracoes_tokens").select("valor").eq("chave", "sugestoes_varredura").maybeSingle();
+  if (Date.now() - Number((ctl?.valor as any)?.em || 0) < 30_000) return { ignorado: "varrido há pouco" };
+  await db.from("atendimento_integracoes_tokens").upsert({ chave: "sugestoes_varredura", valor: { em: Date.now() }, atualizado_em: new Date().toISOString() });
+  const agora = Date.now();
+  const { data: convs } = await db.from("atendimento_conversas").select("id, conexao:atendimento_conexoes(canal)")
+    .eq("ultima_mensagem_direcao", "cliente")
+    .gte("ultima_mensagem_em", new Date(agora - 15 * 60_000).toISOString())
+    .lte("ultima_mensagem_em", new Date(agora - 20_000).toISOString())
+    .order("ultima_mensagem_em", { ascending: false }).limit(10);
+  let feitas = 0;
+  for (const c of convs || []) {
+    if ((c as any).conexao?.canal !== "whatsapp") continue;
+    if (feitas >= 3) break;
+    try {
+      const r: any = await sugerirResposta(db, c.id, "", { esperar: false });
+      if (r?.enviada) feitas++;
+    } catch (e) { console.error("[sugestao] varredura", e instanceof Error ? e.message : e); }
+  }
+  return { feitas };
 }

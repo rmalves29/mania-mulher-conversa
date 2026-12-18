@@ -3,7 +3,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import { processarEvento } from "../_shared/whatsapp-processar.ts";
 import { processarHistorico } from "../_shared/whatsapp-historico.ts";
-import { lerAprovacoes, sugerirResposta } from "../_shared/sugestao-ia.ts";
+import { lerAprovacoes, sugerirResposta, varrerPendentes } from "../_shared/sugestao-ia.ts";
 
 const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 const resposta = (body: unknown = { ok: true }) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
@@ -25,6 +25,7 @@ Deno.serve(async (req) => {
     }
     // Lê "aprovado"/"não" das sugestões no grupo (no máximo 1x por minuto)
     (globalThis as any).EdgeRuntime?.waitUntil?.(lerAprovacoes(db).catch((e) => console.error("[aprovacoes]", e instanceof Error ? e.message : e)));
+    (globalThis as any).EdgeRuntime?.waitUntil?.(varrerPendentes(db).catch((e) => console.error("[sugestao] varredura", e instanceof Error ? e.message : e)));
     return resposta(r);
   } catch (e) {
     console.error("[atendimento-whatsapp-webhook]", e);
