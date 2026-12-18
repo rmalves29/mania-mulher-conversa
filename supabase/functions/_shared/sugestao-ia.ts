@@ -179,7 +179,7 @@ async function encaminharConversa(db: SupabaseClient, conversaId: string, motivo
 }
 
 // Transcreve áudio da cliente com o Gemini e guarda em atendimento_mensagens.transcricao
-async function transcrever(db: SupabaseClient, m: any): Promise<string | null> {
+export async function transcrever(db: SupabaseClient, m: any): Promise<string | null> {
   if (m.transcricao) return m.transcricao;
   try {
     let caminho = m.midia_url as string | null;
@@ -418,4 +418,22 @@ export async function varrerPendentes(db: SupabaseClient) {
     } catch (e) { console.error("[sugestao] varredura", e instanceof Error ? e.message : e); }
   }
   return { feitas };
+}
+
+// Transcreve em lote os áudios antigos (mais novos primeiro) para alimentar a base de conhecimento.
+// Áudios que não dá para baixar/transcrever ficam marcados com transcricao = "[indisponível]".
+export async function transcreverLote(db: SupabaseClient, quantidade = 4) {
+  if (!GEMINI_KEY) return { error: "Falta GEMINI_API_KEY" };
+  const { data: lista } = await db.from("atendimento_mensagens")
+    .select("id, id_externo, conversa_id, tipo, midia_url, transcricao")
+    .eq("tipo", "audio").is("transcricao", null).not("id_externo", "is", null)
+    .order("enviada_em", { ascending: false }).limit(quantidade);
+  let feitas = 0, falhas = 0;
+  for (const m of lista || []) {
+    const t = await transcrever(db, m);
+    if (t) feitas++;
+    else { falhas++; await db.from("atendimento_mensagens").update({ transcricao: "[indisponível]" }).eq("id", m.id); }
+  }
+  const { count } = await db.from("atendimento_mensagens").select("id", { count: "exact", head: true }).eq("tipo", "audio").is("transcricao", null).not("id_externo", "is", null);
+  return { feitas, falhas, restantes: count ?? null };
 }
