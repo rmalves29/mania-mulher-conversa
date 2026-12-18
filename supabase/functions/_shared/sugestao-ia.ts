@@ -4,6 +4,7 @@
 //   { ativo: true, convite: "<código do link do grupo>", numero: "<número que posta>", grupo_jid?: "...@g.us" }
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import { buscarProdutos, type ProdutoShopify } from "./shopify.ts";
+import { baixarMidia, BUCKET } from "./whatsapp-midia.ts";
 
 const UAZ_URL = (Deno.env.get("UAZAPI_URL") || "").replace(/\/+$/, "");
 const UAZ_ADMIN = Deno.env.get("UAZAPI_ADMIN_TOKEN") || "";
@@ -86,6 +87,19 @@ async function gemini(prompt: string, comoJson = false): Promise<string> {
   }
 }
 
+async function geminiPartes(partes: unknown[]): Promise<string> {
+  for (let tentativa = 0; ; tentativa++) {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODELO}:generateContent`, {
+      method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY },
+      body: JSON.stringify({ contents: [{ role: "user", parts: partes }], generationConfig: { temperature: 0, maxOutputTokens: 2000 } }),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (res.ok) return (j?.candidates?.[0]?.content?.parts || []).map((p: any) => p?.text || "").join("").trim();
+    if (tentativa >= 2 || ![429, 500, 503].includes(res.status)) throw new Error(`Gemini ${res.status}: ${JSON.stringify(j).slice(0, 200)}`);
+    await new Promise((r) => setTimeout(r, tentativa === 0 ? 4000 : 10000));
+  }
+}
+
 async function geminiUmaVez(prompt: string, comoJson: boolean): Promise<string> {
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODELO}:generateContent`, {
     method: "POST",
@@ -127,6 +141,32 @@ CONVERSA (mais antiga para a mais recente):
 ${conversa}`;
 }
 
+// Transcreve áudio da cliente com o Gemini e guarda em atendimento_mensagens.transcricao
+async function transcrever(db: SupabaseClient, m: any): Promise<string | null> {
+  if (m.transcricao) return m.transcricao;
+  try {
+    let caminho = m.midia_url as string | null;
+    if (!caminho) caminho = await baixarMidia(db, m);
+    if (!caminho) return null;
+    const { data: arq, error } = await db.storage.from(BUCKET).download(caminho);
+    if (error || !arq) throw error || new Error("áudio não encontrado");
+    const bytes = new Uint8Array(await arq.arrayBuffer());
+    if (bytes.length > 15 * 1024 * 1024) return null;
+    let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    const mime = caminho.endsWith(".mp3") ? "audio/mpeg" : caminho.endsWith(".ogg") ? "audio/ogg" : (arq.type || "audio/mpeg");
+    const texto = await geminiPartes([
+      { text: "Transcreva este áudio em português do Brasil, exatamente como foi falado, sem comentários. Se não houver fala, responda [sem fala]." },
+      { inline_data: { mime_type: mime, data: btoa(bin) } },
+    ]);
+    const t = texto.trim();
+    if (t) await db.from("atendimento_mensagens").update({ transcricao: t }).eq("id", m.id);
+    return t || null;
+  } catch (e) {
+    console.warn("[sugestao] transcrição", e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
 // Gera e envia a sugestão de uma conversa. Espera um pouco e só segue se a mensagem
 // que disparou ainda for a última da cliente (evita uma sugestão por mensagem).
 export async function sugerirResposta(db: SupabaseClient, conversaId: string, mensagemId: string, opts: { esperar?: boolean } = {}) {
@@ -137,16 +177,23 @@ export async function sugerirResposta(db: SupabaseClient, conversaId: string, me
   if (opts.esperar !== false) await new Promise((r) => setTimeout(r, ESPERA_MS));
 
   const { data: ultimas } = await db.from("atendimento_mensagens")
-    .select("id, direcao, tipo, texto, enviada_em, nota_interna")
+    .select("id, id_externo, conversa_id, direcao, tipo, texto, midia_url, transcricao, enviada_em, nota_interna")
     .eq("conversa_id", conversaId).eq("nota_interna", false)
     .order("enviada_em", { ascending: false }).limit(20);
   const hist = (ultimas || []).reverse();
   const ultima = hist[hist.length - 1];
   if (!ultima || ultima.direcao !== "cliente") return { ignorado: "loja já respondeu" };
   if (opts.esperar !== false && ultima.id !== mensagemId) return { ignorado: "chegou mensagem mais nova" };
-  // Só áudio/figurinha sem texto: a IA não ouve áudio, não sugere
+  // Áudios da cliente desde a última resposta da loja: transcreve para a IA e para quem acompanha no grupo
+  for (let i = hist.length - 1; i >= 0 && hist[i].direcao === "cliente"; i--) {
+    if (hist[i].tipo === "audio") {
+      const t = await transcrever(db, hist[i]);
+      if (t) { hist[i].transcricao = t; hist[i].texto = `🎤 (áudio) ${t}`; }
+    }
+  }
+  // Só figurinha/mídia sem texto nem áudio transcrito: não sugere
   const textosCliente: string[] = [];
-  for (let i = hist.length - 1; i >= 0 && hist[i].direcao === "cliente"; i--) if (hist[i].tipo === "texto" && hist[i].texto) textosCliente.push(hist[i].texto);
+  for (let i = hist.length - 1; i >= 0 && hist[i].direcao === "cliente"; i--) if ((hist[i].tipo === "texto" || hist[i].transcricao) && hist[i].texto) textosCliente.push(hist[i].texto);
   if (!textosCliente.length) return { ignorado: "sem texto da cliente" };
   // Trava: uma sugestão por mensagem (evita duplicar quando a varredura e o webhook disparam juntos)
   const { data: trava, error: eTrava } = await db.from("atendimento_sugestoes")
@@ -210,7 +257,7 @@ async function gerarEEnviar(db: SupabaseClient, cfg: any, conversaId: string, hi
   }
 
   const canal = conexao.canal === "instagram" ? "Instagram" : "WhatsApp";
-  const pergunta = daCliente.join(" / ").slice(0, 700);
+  const pergunta = daCliente.join(" / ").slice(0, 1200);
   await db.from("atendimento_sugestoes").update({ pergunta, sugestao: texto }).eq("id", reg.id);
 
   const msg = `💬 *${nome}* · ${canal} ${conexao.nome || ""}${contato.telefone ? `\n📱 ${contato.telefone}` : ""}
