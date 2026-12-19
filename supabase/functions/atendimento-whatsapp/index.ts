@@ -183,10 +183,20 @@ Deno.serve(async (req) => {
         if (!maisMensagens && !erros.length) try {
           await pedirHistorico(db, conexaoId, token, { number: c.wa_chatid });
           pedidos++;
-        } catch (e) { erros.push(`history ${c.wa_chatid}: ${e instanceof Error ? e.message : e}`); }
+        } catch (e) { console.warn("[importar] pedido de histórico falhou (segue para a próxima)", c.wa_chatid, e instanceof Error ? e.message : e); }
       }
       // Nunca avança o cursor numa página com erro, nem declara o histórico assíncrono concluído.
-      if (erros.length) return json({ error: "Importação parcial. Tente novamente para retomar a página pendente." }, 502);
+      if (erros.length) {
+        console.error("[importar] erros na página", offset, erros.slice(0, 3));
+        // Conversa que falha sempre não pode travar a importação: na 3ª tentativa pula para a próxima
+        const chaveFalha = `historico_falha:${conexaoId}`;
+        const { data: f } = await db.from("atendimento_integracoes_tokens").select("valor").eq("chave", chaveFalha).maybeSingle();
+        const tent = (f?.valor as any)?.offset === offset ? Number((f?.valor as any)?.tentativas || 0) + 1 : 1;
+        await db.from("atendimento_integracoes_tokens").upsert({ chave: chaveFalha, valor: { offset, tentativas: tent, erro: erros[0] }, atualizado_em: new Date().toISOString() });
+        if (tent < 3) return json({ error: "Importação parcial. Tente novamente para retomar a página pendente.", detalhe: erros[0] }, 502);
+        await db.from("atendimento_integracoes_tokens").upsert({ chave, valor: { offset: offset + 1, mensagem_offset: 0, chat: null, descoberta_finalizada: false }, atualizado_em: new Date().toISOString() });
+        return json({ conversas: 0, mensagens: 0, pulada: true, proximo: offset + 1, mensagem_offset: 0, historico_completo: false, detalhe: erros[0] });
+      }
       const proximo = brutos.length < lote ? null : maisMensagens ? offset : offset + lote;
       const proximaMensagem = maisMensagens ? mensagemOffset + limiteMsgs : 0;
       const { error: erroSalvar } = await db.from("atendimento_integracoes_tokens").upsert({
