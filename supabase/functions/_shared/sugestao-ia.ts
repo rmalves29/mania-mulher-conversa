@@ -115,12 +115,34 @@ async function geminiUmaVez(prompt: string, comoJson: boolean): Promise<string> 
   return (j?.candidates?.[0]?.content?.parts || []).map((p: any) => p?.text || "").join("").trim();
 }
 
+// Data e hora em Belo Horizonte, com o próximo dia útil, para a IA responder prazos e horários certos
+function agoraNaLoja(agora = new Date()) {
+  const tz = "America/Sao_Paulo";
+  const fmt = (d: Date, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("pt-BR", { timeZone: tz, ...o }).format(d);
+  const diaSemana = (d: Date) => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short" }).format(d));
+  const dia = diaSemana(agora);
+  const minutos = Number(fmt(agora, { hour: "2-digit", hour12: false })) * 60 + Number(fmt(agora, { minute: "2-digit" }));
+  const util = dia >= 1 && dia <= 5;
+  const aberto = util && minutos >= 8 * 60 && minutos < 17 * 60 + 30;
+  const aindaPostaHoje = util && minutos < 16 * 60;
+  let prox = new Date(agora.getTime() + 24 * 3600 * 1000);
+  while ([0, 6].includes(diaSemana(prox))) prox = new Date(prox.getTime() + 24 * 3600 * 1000);
+  return `AGORA: ${fmt(agora, { weekday: "long", day: "2-digit", month: "2-digit", year: "numeric" })}, ${fmt(agora, { hour: "2-digit", minute: "2-digit" })} (horário de Brasília).
+- Loja ${aberto ? "ABERTA agora" : "FECHADA agora"} (atendimento, separação, postagem e retirada: segunda a sexta, 8h às 17h30; postagem diária até 16h; não abrimos sábado, domingo e feriado).
+- ${aindaPostaHoje ? "Ainda dá para postar hoje (pedidos prontos até 16h)." : "Hoje NÃO há mais postagem."} Próximo dia útil: ${fmt(prox, { weekday: "long", day: "2-digit", month: "2-digit" })}.`;
+}
+
+export { agoraNaLoja };
+
 function montarPrompt(conhecimento: any[], rapidas: any[], historico: any[], nome: string, consultas = "") {
   const base = conhecimento.map((k) => `- ${k.assunto}: P: ${k.pergunta} | R: ${k.resposta}`).join("\n");
   const atalhos = rapidas.map((r) => `- ${r.atalho}: ${r.texto}`).join("\n");
   const conversa = historico.map((m) => `${m.direcao === "cliente" ? "CLIENTE" : "LOJA"}: ${String(m.texto || "").replace(/https?:\/\/\S+/g, "[link]") || `[${m.tipo}]`}`).join("\n");
   return `Você é atendente da Mania de Mulher (acessórios e semijoias banhadas, fábrica em Belo Horizonte).
 Escreva UMA sugestão de resposta para a atendente enviar à cliente ${nome || ""}, em português do Brasil, tom simpático e direto (como no WhatsApp, pode chamar de "amiga"), no máximo 4 frases.
+${agoraNaLoja()}
+Leve o dia e a hora em conta: se a cliente perguntar se posta/entrega/retira hoje e a loja estiver fechada ou já passou das 16h, diga com clareza que hoje não tem (ex.: "hoje é sábado e não trabalhamos") e quando será (próximo dia útil). Fora do horário, avise que a equipe responde no próximo dia útil.
+
 Regras:
 - Use só informações da BASE abaixo. Não invente preço, prazo, estoque ou status de pedido.
 - Se precisar de dado que não está na conversa (CEP, número do pedido, foto), peça.
