@@ -14,7 +14,7 @@ const STATUS_TROCA: Record<string, string> = {
   cancelada: "cancelada",
 };
 
-const falaDePedido = /(pedido|rastrei|chegou|chega|entreg|enviad|envio|despach|postad|correio|c[oó]digo|status|nota fiscal|demora|atras)/i;
+const falaDePedido = /(pedido|compra|comprei|paguei|pagamento|rastrei|chegou|chega|entreg|envia|envio|despach|post|correio|c[oó]digo|status|nota fiscal|demora|atras|sedex|pac\b)/i;
 const falaDeTroca = /(troca|trocar|devolv|devolu|estorno|reembols|cupom de troca|vale|troque f[aá]cil|protocolo|defeito|quebr)/i;
 
 export async function consultarCliente(db: SupabaseClient, telefone: string | null, textoCliente: string) {
