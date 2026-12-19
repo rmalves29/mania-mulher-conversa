@@ -372,13 +372,17 @@ async function gerarEEnviar(db: SupabaseClient, cfg: any, conversaId: string, hi
   const pergunta = daCliente.join(" / ").slice(0, 1200);
   await db.from("atendimento_sugestoes").update({ pergunta, sugestao: texto }).eq("id", reg.id);
 
+  const cod = codigoLetras(Number(reg?.codigo || 0));
   const msg = `💬 *${nome}* · ${canal} ${conexao.nome || ""}${contato.telefone ? `\n📱 ${contato.telefone}` : ""}
 *Cliente:* ${pergunta}
 
 ${saida.encaminhar ? `⚠️ *ENCAMINHADO${encaminhadaPara ? ` PARA ${encaminhadaPara.toUpperCase()}` : " PARA ATENDENTE"}:* ${saida.motivo || "verificar o caso"}${saida.resumo ? `\n📝 *Resumo:* ${saida.resumo}` : ""}\n\n` : ""}${rascunho ? `🛒 *Pedido em rascunho criado na Shopify:* ${rascunho.nome} — confira antes de enviar o link\n\n` : ""}${consultas ? `🔎 *Consultado:* ${consultas.includes("TROQUE FÁCIL") ? "Troque Fácil " : ""}${consultas.includes("SHOPIFY") ? "Shopify" : ""}\n\n` : ""}✍️ *Sugestão de resposta:*
 ${texto}
 
-👉 Responda esta mensagem com *aprovado* ou *não* (ou *não: resposta certa*) · #S${reg?.codigo ?? ""}`;
+👉 Responda copiando uma opção:
+*${cod} sim* → envia esta sugestão para a cliente
+*${cod} não* → não responde
+*${cod} não (sua resposta)* → envia a sua resposta para a cliente e corrige a base`;
 
   const token = await tokenDoNumero(cfg.numero);
   const grupo = await garantirGrupo(db, cfg, token);
@@ -389,13 +393,26 @@ ${texto}
   for (const p of produtos) {
     const foto = p.imagemGrande || p.imagem;
     if (!foto) continue;
-    await uaz("/send/media", { token, body: { number: grupo, type: "image", file: foto, text: `#S${reg?.codigo ?? ""} · ${p.nome} – ${brl(p.preco)}\n${p.url}` } })
+    await uaz("/send/media", { token, body: { number: grupo, type: "image", file: foto, text: `${cod} · ${p.nome} – ${brl(p.preco)}\n${p.url}` } })
       .catch((e) => console.warn("[sugestao] foto", e instanceof Error ? e.message : e));
   }
   return { enviada: true, codigo: reg?.codigo, produtos: produtos.length };
 }
 
 // ---------- aprovação no grupo ----------
+// Código curto de 4 letras para cada sugestão (ex.: GKFC), derivado do número da sugestão.
+const MOD_COD = 26 ** 4;
+export function codigoLetras(n: number): string {
+  let v = ((n * 7919 + 12345) % MOD_COD + MOD_COD) % MOD_COD;
+  let out = "";
+  for (let i = 0; i < 4; i++) { out = String.fromCharCode(65 + (v % 26)) + out; v = Math.floor(v / 26); }
+  return out;
+}
+function numeroDoCodigo(letras: string): number {
+  let v = 0;
+  for (const ch of letras.toUpperCase()) v = v * 26 + (ch.charCodeAt(0) - 65);
+  return Number(((BigInt(v) - 12345n) % BigInt(MOD_COD) + BigInt(MOD_COD)) * 68959n % BigInt(MOD_COD));
+}
 const semAcento = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 
 function decisao(texto: string): { status: "aprovada" | "rejeitada" | "corrigida"; correcao?: string } | null {
@@ -410,6 +427,35 @@ function decisao(texto: string): { status: "aprovada" | "rejeitada" | "corrigida
 }
 
 const textoDa = (m: any) => String(m?.text || m?.content?.text || m?.content || m?.body || m?.message?.conversation || "");
+
+// Envia a resposta aprovada no grupo para a cliente, pelo mesmo número da conversa.
+// Não envia se alguém da equipe já respondeu a conversa depois da sugestão.
+async function enviarParaCliente(db: SupabaseClient, sug: any, texto: string): Promise<string> {
+  const { data: conv } = await db.from("atendimento_conversas")
+    .select("id, status, conexao_id, contato:atendimento_contatos(telefone), conexao:atendimento_conexoes(canal)")
+    .eq("id", sug.conversa_id).maybeSingle();
+  if (!conv) return "⚠️ conversa não encontrada, nada foi enviado.";
+  if ((conv as any).conexao?.canal !== "whatsapp") return "⚠️ conversa não é de WhatsApp, nada foi enviado.";
+  const { count } = await db.from("atendimento_mensagens").select("id", { count: "exact", head: true })
+    .eq("conversa_id", sug.conversa_id).eq("direcao", "atendente").eq("nota_interna", false).gt("enviada_em", sug.criado_em);
+  if (count) return "⚠️ a conversa já foi respondida pela equipe, então não enviei para a cliente.";
+  const fone = String((conv as any).contato?.telefone || "").replace(/\D/g, "");
+  if (!fone) return "⚠️ cliente sem telefone, nada foi enviado.";
+  const { data: tk } = await db.from("atendimento_conexoes_tokens").select("uazapi_token").eq("conexao_id", (conv as any).conexao_id).maybeSingle();
+  if (!tk?.uazapi_token) return "⚠️ número da conversa sem conexão, nada foi enviado.";
+  const enviadaEm = new Date().toISOString();
+  const r = await uaz("/send/text", { token: tk.uazapi_token, body: { number: fone, text: texto } });
+  const idExterno = r?.messageid || r?.id || r?.key?.id || null;
+  await db.from("atendimento_mensagens").insert({
+    conversa_id: sug.conversa_id, direcao: "atendente", origem: "sistema", tipo: "texto", texto,
+    id_externo: idExterno ? String(idExterno) : null, nota_interna: false, enviada_em: enviadaEm, autor_nome: "IA (aprovada no grupo)",
+  });
+  await db.from("atendimento_conversas").update({
+    ultima_mensagem_em: enviadaEm, ultima_mensagem_direcao: "atendente", aguardando_resposta_desde: null,
+    status: (conv as any).status === "novo" ? "em_atendimento" : (conv as any).status,
+  }).eq("id", sug.conversa_id);
+  return "📤 enviada para a cliente.";
+}
 
 // Lê as respostas do grupo e grava na base de conhecimento o que foi aprovado ou corrigido.
 // Roda no máximo 1 vez por minuto (é chamado a cada evento do webhook).
@@ -433,20 +479,33 @@ export async function lerAprovacoes(db: SupabaseClient, forcar = false) {
 
   let decididas = 0;
   for (const m of msgs) {
-    const texto = textoDa(m);
-    const d = texto && decisao(texto);
-    if (!d) continue;
+    const texto = textoDa(m).trim();
+    if (!texto) continue;
     const bruto = JSON.stringify(m);
-    const codigo = texto.match(/#S(\d+)/i)?.[1];
-    const alvo = pendentes.find((s: any) => s.status === "aguardando" && ((s.grupo_msg_id && bruto.includes(s.grupo_msg_id)) || (codigo && String(s.codigo) === codigo)));
-    if (!alvo) continue;
+    // Formato novo: "GKFC sim" | "GKFC não" | "GKFC não (resposta)"
+    const novo = texto.match(/^\s*\*?([A-Za-z]{4})\*?\s+\*?(sim|n[ãa]o)\b\*?\s*([\s\S]*)$/i);
+    let d: ReturnType<typeof decisao> = null;
+    let alvo: any = null;
+    if (novo) {
+      const num = numeroDoCodigo(novo[1]);
+      alvo = pendentes.find((s: any) => s.status === "aguardando" && Number(s.codigo) === num);
+      const resto = novo[3].trim().replace(/^\((.*)\)$/s, "$1").trim();
+      d = /^sim$/i.test(novo[2]) ? { status: "aprovada" } : resto.length >= 2 ? { status: "corrigida", correcao: resto } : { status: "rejeitada" };
+    } else {
+      d = decisao(texto);
+      if (!d) continue;
+      const codigo = texto.match(/#S(\d+)/i)?.[1];
+      alvo = pendentes.find((s: any) => s.status === "aguardando" && ((s.grupo_msg_id && bruto.includes(s.grupo_msg_id)) || (codigo && String(s.codigo) === codigo)));
+    }
+    if (!alvo || !d) continue;
     alvo.status = d.status;
+    const cod = codigoLetras(Number(alvo.codigo));
 
     let conhecimentoId: string | null = null;
     const resposta = d.status === "corrigida" ? d.correcao! : d.status === "aprovada" ? alvo.sugestao : null;
     if (resposta) {
       const { data: k } = await db.from("atendimento_conhecimento").insert({
-        assunto: `Aprovada no grupo: ${alvo.pergunta.slice(0, 60)}`, pergunta: alvo.pergunta, resposta,
+        assunto: `Aprovada no grupo: ${String(alvo.pergunta || "").slice(0, 60)}`, pergunta: alvo.pergunta, resposta,
         exemplos_mensagem_ids: [], vezes_encontrada: 1, status: "aprovada", modo: "sugerir", atualizado_em: new Date().toISOString(),
       }).select("id").single();
       conhecimentoId = k?.id || null;
@@ -455,7 +514,16 @@ export async function lerAprovacoes(db: SupabaseClient, forcar = false) {
       status: d.status, resposta_final: resposta, conhecimento_id: conhecimentoId, decidido_em: new Date().toISOString(),
     }).eq("id", alvo.id);
     decididas++;
-    const aviso = d.status === "rejeitada" ? `❌ #S${alvo.codigo} marcada como rejeitada.` : `✅ #S${alvo.codigo} gravada na base de conhecimento${d.status === "corrigida" ? " com a sua correção" : ""}.`;
+
+    // Formato novo: "sim" e "não (resposta)" também enviam a resposta para a cliente
+    let envio = "";
+    if (novo && resposta) {
+      try { envio = await enviarParaCliente(db, alvo, resposta); }
+      catch (e) { envio = `⚠️ não consegui enviar para a cliente: ${e instanceof Error ? e.message : e}`; }
+    }
+    const aviso = d.status === "rejeitada"
+      ? `❌ ${cod}: não será respondida.`
+      : `✅ ${cod}: gravada na base${d.status === "corrigida" ? " com a sua correção" : ""}.${envio ? `\n${envio}` : ""}`;
     await uaz("/send/text", { token, body: { number: cfg.grupo_jid, text: aviso } }).catch((e) => console.warn("[sugestao] aviso", e instanceof Error ? e.message : e));
   }
   return { pendentes: pendentes.length, decididas };
