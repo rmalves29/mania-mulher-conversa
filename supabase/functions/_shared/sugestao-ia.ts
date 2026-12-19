@@ -121,7 +121,7 @@ function statusLoja(agora = new Date()) {
   const ds = (d: Date) => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short" }).format(d));
   const f = (d: Date, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("pt-BR", { timeZone: tz, ...o }).format(d);
   const min = Number(f(agora, { hour: "2-digit", hour12: false })) * 60 + Number(f(agora, { minute: "2-digit" }));
-  const aberto = ds(agora) >= 1 && ds(agora) <= 5 && min >= 480 && min < 1050;
+  const aberto = ds(agora) >= 1 && ds(agora) <= 5 && min >= 480 && min < 1020;
   let prox = new Date(agora.getTime() + 86400000);
   while ([0, 6].includes(ds(prox))) prox = new Date(prox.getTime() + 86400000);
   return { aberto, hoje: f(agora, { weekday: "long" }), proximo: f(prox, { weekday: "long" }) };
@@ -134,12 +134,12 @@ function agoraNaLoja(agora = new Date()) {
   const dia = diaSemana(agora);
   const minutos = Number(fmt(agora, { hour: "2-digit", hour12: false })) * 60 + Number(fmt(agora, { minute: "2-digit" }));
   const util = dia >= 1 && dia <= 5;
-  const aberto = util && minutos >= 8 * 60 && minutos < 17 * 60 + 30;
+  const aberto = util && minutos >= 8 * 60 && minutos < 17 * 60;
   const aindaPostaHoje = util && minutos < 16 * 60;
   let prox = new Date(agora.getTime() + 24 * 3600 * 1000);
   while ([0, 6].includes(diaSemana(prox))) prox = new Date(prox.getTime() + 24 * 3600 * 1000);
   return `AGORA: ${fmt(agora, { weekday: "long", day: "2-digit", month: "2-digit", year: "numeric" })}, ${fmt(agora, { hour: "2-digit", minute: "2-digit" })} (horário de Brasília).
-- Loja ${aberto ? "ABERTA agora" : "FECHADA agora"} (atendimento, separação, postagem e retirada: segunda a sexta, 8h às 17h30; postagem diária até 16h; não abrimos sábado, domingo e feriado).
+- Loja ${aberto ? "ABERTA agora" : "FECHADA agora"} (atendimento, separação, postagem e retirada: segunda a sexta, 8h às 17h; postagem diária até 16h; não abrimos sábado, domingo e feriado).
 - ${aindaPostaHoje ? "Ainda dá para postar hoje (pedidos prontos até 16h)." : "Hoje NÃO há mais postagem."} Próximo dia útil: ${fmt(prox, { weekday: "long", day: "2-digit", month: "2-digit" })}.`;
 }
 
