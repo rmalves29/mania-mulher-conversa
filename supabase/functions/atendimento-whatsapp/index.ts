@@ -221,7 +221,7 @@ Deno.serve(async (req) => {
       const token = await tokenDa(conexaoId);
       const { data: conexao } = await db.from("atendimento_conexoes").select("*").eq("id", conexaoId).single();
       const offset = Math.max(0, Number(body.offset) || 0);
-      const r = await uaz("/chat/find", { token, body: { operator: "AND", sort: "-wa_lastMsgTimestamp", limit: 10, offset, wa_isGroup: true } });
+      const r = await uaz("/chat/find", { token, body: { operator: "AND", sort: "-wa_lastMsgTimestamp", limit: 3, offset, wa_isGroup: true } });
       const grupos: any[] = (Array.isArray(r) ? r : r?.chats || r?.data || []).filter((c: any) => String(c?.wa_chatid || "").endsWith("@g.us"));
       let mensagens = 0;
       for (const g of grupos) {
@@ -234,7 +234,7 @@ Deno.serve(async (req) => {
           }
         } catch (e) { console.warn("[grupos]", g.wa_chatid, e instanceof Error ? e.message : e); }
       }
-      return json({ grupos: grupos.length, mensagens, proximo: grupos.length < 10 ? null : offset + 10 });
+      return json({ grupos: grupos.length, mensagens, proximo: grupos.length < 3 ? null : offset + 3 });
     }
 
     // Reaplica o webhook em todos os números conectados (ex.: para passar a receber grupos)
