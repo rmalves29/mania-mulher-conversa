@@ -242,7 +242,7 @@ export async function processarEvento(db: SupabaseClient, p: any, conexaoId: str
 }
 
 /** Mensagem de grupo: grava numa conversa marcada como grupo, com o nome de quem enviou. */
-async function processarGrupo(db: SupabaseClient, conexao: any, p: any, m: any, jid: string) {
+export async function processarGrupo(db: SupabaseClient, conexao: any, p: any, m: any, jid: string) {
   const deMim = !!(m?.fromMe ?? m?.fromme ?? m?.key?.fromMe);
   const idExterno = String(m?.messageid || m?.id || m?.key?.id || "");
   const tm = tipoMensagem(m);

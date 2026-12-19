@@ -3,7 +3,7 @@
 // Os tokens das instâncias ficam em atendimento_conexoes_tokens, que só o servidor lê.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import { lerAprovacoes, sugerirResposta, transcreverLote } from "../_shared/sugestao-ia.ts";
-import { processarHistoricoEmLote } from "../_shared/whatsapp-processar.ts";
+import { processarGrupo, processarHistoricoEmLote } from "../_shared/whatsapp-processar.ts";
 import { baixarMidia, BUCKET } from "../_shared/whatsapp-midia.ts";
 import { apagarConexao } from "../_shared/apagar-conexao.ts";
 import { pedirHistorico } from "../_shared/whatsapp-historico.ts";
@@ -75,7 +75,7 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const acao = String(body.acao || "");
 
-    if (["criar", "qrcode", "status", "desconectar", "importar", "historico_status", "excluir", "testar_sugestao", "ler_aprovacoes", "transcrever_audios", "reconfigurar_webhooks"].includes(acao) && !admin) {
+    if (["criar", "qrcode", "status", "desconectar", "importar", "historico_status", "excluir", "testar_sugestao", "ler_aprovacoes", "transcrever_audios", "reconfigurar_webhooks", "importar_grupos"].includes(acao) && !admin) {
       return json({ error: "Só o administrador gerencia conexões." }, 403);
     }
 
@@ -215,6 +215,28 @@ Deno.serve(async (req) => {
     }
 
     if (acao === "ler_aprovacoes") return json(await lerAprovacoes(db, true));
+    // Traz os grupos do número com as últimas mensagens de cada um (uma página de grupos por chamada)
+    if (acao === "importar_grupos") {
+      const conexaoId = String(body.conexao_id);
+      const token = await tokenDa(conexaoId);
+      const { data: conexao } = await db.from("atendimento_conexoes").select("*").eq("id", conexaoId).single();
+      const offset = Math.max(0, Number(body.offset) || 0);
+      const r = await uaz("/chat/find", { token, body: { operator: "AND", sort: "-wa_lastMsgTimestamp", limit: 10, offset, wa_isGroup: true } });
+      const grupos: any[] = (Array.isArray(r) ? r : r?.chats || r?.data || []).filter((c: any) => String(c?.wa_chatid || "").endsWith("@g.us"));
+      let mensagens = 0;
+      for (const g of grupos) {
+        try {
+          const m = await uaz("/message/find", { token, body: { chatid: g.wa_chatid, limit: Number(body.por_grupo) || 30 } });
+          const lista: any[] = Array.isArray(m) ? m : m?.messages || m?.data || [];
+          for (const msg of lista.reverse()) {
+            await processarGrupo(db, conexao, { chat: { name: g.wa_name || g.name || g.wa_contactName, imagePreview: g.imagePreview || g.image } }, { ...msg, chatid: msg.chatid || g.wa_chatid }, g.wa_chatid);
+            mensagens++;
+          }
+        } catch (e) { console.warn("[grupos]", g.wa_chatid, e instanceof Error ? e.message : e); }
+      }
+      return json({ grupos: grupos.length, mensagens, proximo: grupos.length < 10 ? null : offset + 10 });
+    }
+
     // Reaplica o webhook em todos os números conectados (ex.: para passar a receber grupos)
     if (acao === "reconfigurar_webhooks") {
       const { data: cons } = await db.from("atendimento_conexoes").select("id, nome").eq("canal", "whatsapp").eq("status", "conectado");
