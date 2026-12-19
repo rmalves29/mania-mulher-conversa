@@ -116,6 +116,17 @@ async function geminiUmaVez(prompt: string, comoJson: boolean): Promise<string> 
 }
 
 // Data e hora em Belo Horizonte, com o próximo dia útil, para a IA responder prazos e horários certos
+function statusLoja(agora = new Date()) {
+  const tz = "America/Sao_Paulo";
+  const ds = (d: Date) => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short" }).format(d));
+  const f = (d: Date, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("pt-BR", { timeZone: tz, ...o }).format(d);
+  const min = Number(f(agora, { hour: "2-digit", hour12: false })) * 60 + Number(f(agora, { minute: "2-digit" }));
+  const aberto = ds(agora) >= 1 && ds(agora) <= 5 && min >= 480 && min < 1050;
+  let prox = new Date(agora.getTime() + 86400000);
+  while ([0, 6].includes(ds(prox))) prox = new Date(prox.getTime() + 86400000);
+  return { aberto, hoje: f(agora, { weekday: "long" }), proximo: f(prox, { weekday: "long" }) };
+}
+
 function agoraNaLoja(agora = new Date()) {
   const tz = "America/Sao_Paulo";
   const fmt = (d: Date, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("pt-BR", { timeZone: tz, ...o }).format(d);
@@ -155,6 +166,7 @@ Regras:
 - Se a cliente reclamar, estiver irritada, citar Procon/Reclame Aqui/lei do consumidor, pedir reembolso/estorno, relatar defeito ou se os DADOS CONSULTADOS não resolverem a dúvida (ex.: troca aguardando análise há dias, pedido atrasado, não encontrado), marque "encaminhar": true e explique em "motivo" o que a atendente precisa ver. Mesmo assim escreva uma resposta acolhedora dizendo que vai verificar.
 - LEIA A CONVERSA INTEIRA, do início ao fim, antes de responder. Primeiro identifique a situação: (a) a cliente está ESCOLHENDO/COMPRANDO (ainda não tem pedido) ou (b) fala de um PEDIDO JÁ FEITO. Na situação (a) NUNCA peça número do pedido nem e-mail para "localizar pedido": ajude a fechar a compra.
 - Fechar compra: se a cliente já disse quais peças quer, confirme as peças e valores que aparecem na conversa. Preencha "pedido" com os itens (nome do produto como está no site, quantidade e o preço combinado se houver). Se alguma peça for personalizada/feita sob encomenda, ou se você não tiver certeza do produto ou do valor, NÃO preencha "pedido": marque "encaminhar": true com motivo "finalizar pedido" e um resumo das peças e valores combinados, e diga à cliente que a atendente vai conferir e mandar o total com o link de pagamento.
+- Só cite valores que aparecem ESCRITOS na conversa ou nos dados consultados. Nunca calcule, estime ou invente preço de kit ou peça.
 - Responda exatamente o que a cliente perguntou agora, de forma curta. Não misture regras de outros assuntos que ela não pediu (ex.: não fale de urgência/prioridade de envio se ela só perguntou horário).
 - Se a cliente quiser retirar/buscar peça no sábado (ou domingo/feriado): diga que não abrimos aos sábados e que vai verificar com a equipe se a peça fica pronta para retirar ainda hoje; marque "encaminhar": true com motivo "retirada no sábado — ver se a peça fica pronta para retirar hoje".\n- Quando a cliente falar de um pedido/compra e os DADOS CONSULTADOS não mostrarem esse pedido, peça o NÚMERO DO PEDIDO ou o E-MAIL usado na compra para verificar antes de dar qualquer previsão (se ela disser que não sabe o número, peça o e-mail e o nome completo). Não peça CPF.
 - Se os DADOS CONSULTADOS mostrarem o pedido, cite o número do pedido e a situação (ex.: "seu pedido #4902 está com o pagamento confirmado e aguardando separação").
@@ -336,6 +348,10 @@ async function gerarEEnviar(db: SupabaseClient, cfg: any, conversaId: string, hi
     } catch (e) {
       console.warn("[sugestao] pedido", e instanceof Error ? e.message : e);
       saida.encaminhar = true;
+      const st = statusLoja();
+      texto = st.aberto
+        ? "Que bom, amiga! 💖 Vou passar para a nossa atendente conferir as peças e os valores e já te mandar o total com o link de pagamento, tá bom?"
+        : `Que bom, amiga! 💖 Hoje (${st.hoje}) não estamos atendendo, mas já deixei anotado: na ${st.proximo} nossa atendente confere as peças e os valores e te manda o total com o link de pagamento, tá bom?`;
       saida.motivo = `finalizar pedido (${e instanceof Error ? e.message : "conferir peças e valores"})`;
       saida.resumo = saida.resumo || `Cliente quer fechar: ${saida.pedido.map((p) => `${p.quantidade || 1}x ${p.produto}${p.preco_combinado ? ` (R$ ${p.preco_combinado})` : ""}`).join(", ")}`;
     }
