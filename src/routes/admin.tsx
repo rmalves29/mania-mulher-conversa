@@ -154,12 +154,12 @@ function Conexoes({ d }: { d: D }) {
   const [importando, setImportando] = useState<string | null>(null);
   const importar = async (id: string, retomar = false) => {
     setImportando(id);
+    const aviso = toast.loading("Importando conversas…");
     try {
       let offset: number | null | undefined;
       let mensagemOffset: number | undefined;
       let conversas = 0;
       let mensagens = 0;
-      const aviso = toast.loading("Importando conversas…");
       while (offset !== null) {
         const r: { conversas: number; mensagens: number; proximo: number | null; mensagem_offset: number } = await whatsapp("importar", { conexao_id: id, offset, mensagem_offset: mensagemOffset, retomar });
         conversas += r.conversas;
@@ -171,7 +171,7 @@ function Conexoes({ d }: { d: D }) {
       }
       toast.success(`${conversas} conversas percorridas e ${mensagens} mensagens processadas. A busca das mensagens antigas continua pelos lotes do celular. Isso ainda não confirma histórico completo; mantenha o celular conectado.`, { id: aviso, duration: 12000 });
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Não foi possível importar as conversas.");
+      toast.error(e instanceof Error ? e.message : "Não foi possível importar as conversas.", { id: aviso, duration: 8000 });
     } finally {
       setImportando(null);
     }
