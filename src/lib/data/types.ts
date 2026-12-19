@@ -42,6 +42,10 @@ export interface Conversa {
   ultima_mensagem_em: string | null;
   ultima_mensagem_direcao: Direcao | null;
   aguardando_resposta_desde: string | null;
+  /** Encaminhada pela IA e ainda sem resposta da equipe (etiqueta "Transferida") */
+  transferida_em?: string | null;
+  /** Grupo de WhatsApp (fica fora da fila de atendimento) */
+  grupo?: boolean;
 }
 export interface Mensagem {
   id: string;
@@ -55,6 +59,8 @@ export interface Mensagem {
   transcricao: string | null;
   nota_interna: boolean;
   enviada_em: string;
+  /** Nome de quem enviou (mensagens de grupo) */
+  autor_nome?: string | null;
 }
 export interface Atendimento {
   id: string;

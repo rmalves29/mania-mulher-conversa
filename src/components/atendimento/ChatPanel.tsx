@@ -266,7 +266,7 @@ function Bolha({ m, anterior, atendentes }: { m: Mensagem; anterior: Mensagem[];
   if (m.nota_interna) {
     return (
       <div className="ml-auto max-w-[70%] rounded-lg border border-dashed border-note-border bg-note px-3 py-2 text-sm">
-        <div className="mb-0.5 text-[11px] font-semibold text-foreground/70">Nota interna · {autor?.nome ?? "Equipe"}</div>
+        <div className="mb-0.5 text-[11px] font-semibold text-foreground/70">Nota interna · {autor?.nome ?? (m.direcao === "ia" ? "IA" : "Equipe")}</div>
         <p>{m.texto}</p>
         <div className="mt-0.5 text-right text-[10px] text-muted-foreground">{hora(m.enviada_em)}</div>
       </div>
@@ -288,6 +288,7 @@ function Bolha({ m, anterior, atendentes }: { m: Mensagem; anterior: Mensagem[];
       <div className={cn("max-w-[70%] rounded-lg px-3 py-1.5 text-sm shadow-xs", saida ? "rounded-tr-none bg-bubble-out" : "rounded-tl-none bg-bubble-in")}>
         {m.direcao === "ia" && <div className="mb-0.5 flex items-center gap-1 text-[11px] font-semibold text-info"><Sparkles className="size-3" />Resposta automática da IA</div>}
         {saida && autor && m.direcao === "atendente" && <div className="mb-0.5 text-[11px] font-semibold text-primary">{autor.nome}</div>}
+        {!saida && m.autor_nome && <div className="mb-0.5 text-[11px] font-semibold text-emerald-700">~{m.autor_nome}</div>}
         {m.tipo !== "texto" && <Midia m={m} />}
         {m.texto && m.tipo !== "audio" && !/^\[(Foto|Vídeo|Documento|Figurinha)\]$/.test(m.texto) && !(m.tipo === "documento" && m.midia_url) && <p className="whitespace-pre-wrap break-words">{m.texto}</p>}
         {m.tipo === "audio" && m.transcricao && (

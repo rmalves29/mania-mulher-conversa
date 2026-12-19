@@ -57,6 +57,7 @@ const mapMensagem = (m: MensagemRow): Mensagem => ({
   id: m.id, conversa_id: m.conversa_id, direcao: m.direcao as Direcao, autor_id: m.autor_id,
   origem: m.origem as Origem, tipo: m.tipo as TipoMensagem, texto: m.texto, midia_url: m.midia_url,
   transcricao: m.transcricao, nota_interna: m.nota_interna, enviada_em: m.enviada_em,
+  autor_nome: (m as { autor_nome?: string | null }).autor_nome ?? null,
 });
 const mapAtendimento = (a: AtendimentoRow): Atendimento => ({
   id: a.id, conversa_id: a.conversa_id, atendente_id: a.atendente_id, iniciado_em: a.iniciado_em,

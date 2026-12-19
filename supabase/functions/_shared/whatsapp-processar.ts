@@ -171,6 +171,12 @@ export async function processarEvento(db: SupabaseClient, p: any, conexaoId: str
     }
 
     if (!evento.startsWith("message")) return ok({ ignorado: evento });
+    // Grupos: ficam separados do atendimento (sem fila, sem relatório, sem sugestão da IA)
+    {
+      const mg = p?.message || p?.data?.message || p?.data || p;
+      const chatG = String(mg?.chatid || mg?.chatId || mg?.key?.remoteJid || "");
+      if (chatG.endsWith("@g.us")) return ok(await processarGrupo(db, conexao, p, mg, chatG));
+    }
     const lida = lerMensagem(p);
     if ("ignorado" in lida) return ok(lida);
     const { m, fone, deMim, idExterno, tm, conteudo, quando, nomeCliente, foto } = lida;
@@ -233,4 +239,46 @@ export async function processarEvento(db: SupabaseClient, p: any, conexaoId: str
       }).eq("id", conversa.id);
     }
     return ok();
+}
+
+/** Mensagem de grupo: grava numa conversa marcada como grupo, com o nome de quem enviou. */
+async function processarGrupo(db: SupabaseClient, conexao: any, p: any, m: any, jid: string) {
+  const deMim = !!(m?.fromMe ?? m?.fromme ?? m?.key?.fromMe);
+  const idExterno = String(m?.messageid || m?.id || m?.key?.id || "");
+  const tm = tipoMensagem(m);
+  const ts = Number(m?.messageTimestamp || m?.timestamp || 0);
+  const quando = ts ? new Date(ts > 1e12 ? ts : ts * 1000).toISOString() : new Date().toISOString();
+  const nomeGrupo = String(p?.chat?.name || p?.chat?.wa_name || p?.chat?.wa_contactName || m?.groupName || "").trim() || null;
+  const foto = p?.chat?.imagePreview || p?.chat?.image || null;
+  const autor = deMim ? "Você" : (String(m?.senderName || m?.pushName || "").trim() || normalizarFone(m?.sender_pn || m?.senderPn || m?.sender || "") || null);
+
+  let { data: contato } = await db.from("atendimento_contatos").select("*").eq("telefone", jid).limit(1).maybeSingle();
+  if (!contato) {
+    const { data: novo, error } = await db.from("atendimento_contatos").insert({ telefone: jid, nome: nomeGrupo, foto_url: foto, foto_atualizada_em: foto ? new Date().toISOString() : null }).select("*").single();
+    if (error) throw error;
+    contato = novo;
+  } else if ((nomeGrupo && nomeGrupo !== contato.nome) || (foto && foto !== contato.foto_url)) {
+    await db.from("atendimento_contatos").update({ nome: nomeGrupo || contato.nome, foto_url: foto || contato.foto_url }).eq("id", contato.id);
+  }
+  let { data: conversa } = await db.from("atendimento_conversas").select("*").eq("contato_id", contato.id).eq("conexao_id", conexao.id).maybeSingle();
+  if (!conversa) {
+    const { data: nova, error } = await db.from("atendimento_conversas").insert({ contato_id: contato.id, conexao_id: conexao.id, status: "finalizado", grupo: true }).select("*").single();
+    if (error && error.code === "23505") conversa = (await db.from("atendimento_conversas").select("*").eq("contato_id", contato.id).eq("conexao_id", conexao.id).single()).data;
+    else if (error) throw error;
+    else conversa = nova;
+  } else if (!conversa.grupo) {
+    await db.from("atendimento_conversas").update({ grupo: true }).eq("id", conversa.id);
+  }
+  if (idExterno) {
+    const { data: ja } = await db.from("atendimento_mensagens").select("id").eq("conversa_id", conversa.id).eq("id_externo", idExterno).maybeSingle();
+    if (ja) return { duplicada: true };
+  }
+  const { data: gravada } = await db.from("atendimento_mensagens").insert({
+    conversa_id: conversa.id, id_externo: idExterno || null, direcao: deMim ? "atendente" : "cliente",
+    origem: deMim ? "celular" : "sistema", tipo: tm.tipo, texto: texto(m) || tm.rotulo || "[Mensagem]", enviada_em: quando, autor_nome: autor,
+  }).select("id, id_externo, tipo, conversa_id").maybeSingle();
+  if (!conversa.ultima_mensagem_em || quando > conversa.ultima_mensagem_em) {
+    await db.from("atendimento_conversas").update({ ultima_mensagem_em: quando, ultima_mensagem_direcao: deMim ? "atendente" : "cliente" }).eq("id", conversa.id);
+  }
+  return { grupo: true };
 }

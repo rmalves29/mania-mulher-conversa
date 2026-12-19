@@ -194,6 +194,7 @@ async function encaminharConversa(db: SupabaseClient, conversaId: string, motivo
   const nota = `🤖 Encaminhado pela IA — ${motivo}\n\nResumo: ${resumo}`;
   await db.from("atendimento_mensagens").insert({ conversa_id: conversaId, direcao: "ia", origem: "automatica", tipo: "texto", texto: nota, nota_interna: true, enviada_em: new Date().toISOString() });
   if (para) {
+    await db.from("atendimento_conversas").update({ transferida_em: new Date().toISOString() }).eq("id", conversaId);
     if (conv?.atendente_id !== para.id) {
       await db.from("atendimento_conversas").update({ atendente_id: para.id }).eq("id", conversaId);
       await db.from("atendimento_transferencias").insert({ conversa_id: conversaId, de_atendente_id: conv?.atendente_id || null, para_atendente_id: para.id, nota });
@@ -428,7 +429,7 @@ export async function varrerPendentes(db: SupabaseClient) {
   await db.from("atendimento_integracoes_tokens").upsert({ chave: "sugestoes_varredura", valor: { em: Date.now() }, atualizado_em: new Date().toISOString() });
   const agora = Date.now();
   const { data: convs } = await db.from("atendimento_conversas").select("id, conexao:atendimento_conexoes(canal)")
-    .eq("ultima_mensagem_direcao", "cliente")
+    .eq("ultima_mensagem_direcao", "cliente").eq("grupo", false)
     .gte("ultima_mensagem_em", new Date(agora - 15 * 60_000).toISOString())
     .lte("ultima_mensagem_em", new Date(agora - 20_000).toISOString())
     .order("ultima_mensagem_em", { ascending: false }).limit(10);

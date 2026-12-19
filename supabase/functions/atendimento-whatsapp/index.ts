@@ -48,7 +48,7 @@ async function configurarWebhook(token: string) {
     token,
     body: {
       url: `${SUPABASE_URL}/functions/v1/atendimento-whatsapp-webhook`,
-      enabled: true, events: ["messages", "connection", "history"], excludeMessages: ["wasSentByApi", "isGroupYes"],
+      enabled: true, events: ["messages", "connection", "history"], excludeMessages: ["wasSentByApi"],
       addUrlEvents: false, addUrlTypesMessages: false,
     },
   });
@@ -75,7 +75,7 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const acao = String(body.acao || "");
 
-    if (["criar", "qrcode", "status", "desconectar", "importar", "historico_status", "excluir", "testar_sugestao", "ler_aprovacoes", "transcrever_audios"].includes(acao) && !admin) {
+    if (["criar", "qrcode", "status", "desconectar", "importar", "historico_status", "excluir", "testar_sugestao", "ler_aprovacoes", "transcrever_audios", "reconfigurar_webhooks"].includes(acao) && !admin) {
       return json({ error: "Só o administrador gerencia conexões." }, 403);
     }
 
@@ -215,6 +215,13 @@ Deno.serve(async (req) => {
     }
 
     if (acao === "ler_aprovacoes") return json(await lerAprovacoes(db, true));
+    // Reaplica o webhook em todos os números conectados (ex.: para passar a receber grupos)
+    if (acao === "reconfigurar_webhooks") {
+      const { data: cons } = await db.from("atendimento_conexoes").select("id, nome").eq("canal", "whatsapp").eq("status", "conectado");
+      const feitos: string[] = [];
+      for (const c of cons || []) { try { await configurarWebhook(await tokenDa(c.id)); feitos.push(c.nome); } catch (e) { console.error("[webhook]", c.nome, e instanceof Error ? e.message : e); } }
+      return json({ ok: true, feitos });
+    }
     if (acao === "transcrever_audios") return json(await transcreverLote(db, Math.min(8, Number(body.quantidade) || 4)));
 
     if (acao === "excluir") {
