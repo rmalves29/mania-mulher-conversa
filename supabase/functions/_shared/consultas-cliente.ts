@@ -30,6 +30,14 @@ export async function consultarCliente(db: SupabaseClient, telefone: string | nu
         .or(fones.map((f) => `customer_phone.ilike.%${f.slice(-4)}`).join(","));
       const minhas = (data || []).filter((r: any) => fones.some((f) => String(r.customer_phone || "").replace(/\D/g, "").endsWith(f.slice(-8)))).slice(0, 3);
       if (minhas.length) {
+        // Forma de pagamento do pedido da troca (para a regra do estorno: Pix x cartão)
+        try {
+          const num = String(minhas[0].order_number || "").replace(/\D/g, "");
+          if (num) {
+            const [ped] = await pedidosPorBusca(db, `name:#${num}`);
+            partes.push(`FORMA DE PAGAMENTO DO PEDIDO #${num} (da troca mais recente): ${ped?.forma_pagamento || "NÃO IDENTIFICADA"}`);
+          } else partes.push("FORMA DE PAGAMENTO DO PEDIDO DA TROCA: NÃO IDENTIFICADA");
+        } catch { partes.push("FORMA DE PAGAMENTO DO PEDIDO DA TROCA: NÃO IDENTIFICADA"); }
         partes.push("TROQUE FÁCIL (solicitações desta cliente, da mais nova para a mais antiga):\n" + minhas.map((r: any) =>
           `- Protocolo ${r.protocol || "?"} · pedido ${r.order_number || "?"} · status: ${STATUS_TROCA[r.status] || r.status} · aberta em ${String(r.created_at).slice(0, 10)}` +
           (r.deadline_at ? ` · prazo ${r.deadline_at}` : "") + (r.posting_code ? ` · código de postagem ${r.posting_code}` : "") +
@@ -60,7 +68,7 @@ export async function consultarCliente(db: SupabaseClient, telefone: string | nu
       if (!pedidos.length) pedidos = await pedidosPorTelefone(db, telefone);
       if (pedidos.length) {
         partes.push("PEDIDOS NA SHOPIFY (últimos 3):\n" + pedidos.map((p: any) =>
-          `- Pedido ${p.pedido} de ${p.data} · R$ ${p.total.toFixed(2)} · pagamento: ${p.pagamento} · envio: ${p.envio}${p.cancelado ? " · CANCELADO" : ""} · itens: ${p.itens}` +
+          `- Pedido ${p.pedido} de ${p.data} · R$ ${p.total.toFixed(2)} · pagamento: ${p.pagamento}${p.forma_pagamento ? ` (forma: ${p.forma_pagamento})` : " (forma de pagamento não identificada)"} · envio: ${p.envio}${p.cancelado ? " · CANCELADO" : ""} · itens: ${p.itens}` +
           (p.rastreio.length ? " · " + p.rastreio.map((f: any) => `envio ${f.status} em ${f.postado_em}${f.codigo ? `, rastreio ${f.codigo}` : ""}${f.link ? ` (${f.link})` : ""}`).join("; ") : " · ainda sem rastreio")).join("\n"));
       } else {
         partes.push("PEDIDOS NA SHOPIFY: nenhum pedido encontrado com o telefone desta cliente (pode ter comprado com outro número, pela live/Cartzy ou pelo WhatsApp). Peça o E-MAIL usado na compra e o NOME COMPLETO da cliente (com o e-mail a busca na Shopify encontra o pedido; com CPF não encontra).");

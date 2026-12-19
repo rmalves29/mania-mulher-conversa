@@ -78,7 +78,8 @@ export function variacoesTelefone(fone: string) {
 }
 
 // Últimos pedidos da cliente na Shopify pelo telefone (para a IA responder status e rastreio)
-const CAMPOS_PEDIDO = `name createdAt cancelledAt displayFinancialStatus displayFulfillmentStatus
+const CAMPOS_PEDIDO = `name createdAt cancelledAt displayFinancialStatus displayFulfillmentStatus paymentGatewayNames
+      transactions(first: 3) { gateway kind status formattedGateway }
       totalPriceSet { shopMoney { amount } }
       lineItems(first: 6) { nodes { title quantity } }
       fulfillments(first: 2) { displayStatus createdAt trackingInfo(first: 1) { number url company } }`;
@@ -87,6 +88,7 @@ function resumoPedido(o: any) {
   return {
     pedido: o.name, data: String(o.createdAt || "").slice(0, 10), cancelado: !!o.cancelledAt,
     pagamento: o.displayFinancialStatus, envio: o.displayFulfillmentStatus,
+    forma_pagamento: [...new Set([...(o.paymentGatewayNames || []), ...(o.transactions || []).map((t: any) => t.formattedGateway || t.gateway)].filter(Boolean))].join(", ") || null,
     total: Number(o.totalPriceSet?.shopMoney?.amount || 0),
     itens: (o.lineItems?.nodes || []).map((i: any) => `${i.quantity}x ${i.title}`).join(", "),
     rastreio: (o.fulfillments || []).map((f: any) => ({ status: f.displayStatus, postado_em: String(f.createdAt || "").slice(0, 10),
