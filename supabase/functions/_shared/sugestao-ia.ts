@@ -3,7 +3,7 @@
 // Configuração em atendimento_integracoes_tokens, chave "sugestoes_ia":
 //   { ativo: true, convite: "<código do link do grupo>", numero: "<número que posta>", grupo_jid?: "...@g.us" }
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
-import { buscarProdutos, type ProdutoShopify } from "./shopify.ts";
+import { acharVariante, buscarProdutos, criarRascunho, type ProdutoShopify } from "./shopify.ts";
 import { baixarMidia, BUCKET } from "./whatsapp-midia.ts";
 import { consultarCliente } from "./consultas-cliente.ts";
 
@@ -153,12 +153,14 @@ Regras:
 - Se a cliente pedir sugestão de peças (ex.: "o que combina com marsala", "tem colar dourado?", "quero algo para vestido verde"), use seu conhecimento de moda para escolher cores e tipos de peça que combinam e coloque em "buscar" de 1 a 3 termos curtos que apareçam no NOME dos produtos (ex.: "Dourado", "Nude", "Verde Oliva", "Pérola", "Kit"). Nesse caso a resposta deve dizer que vai mandar algumas opções.
 - Se a última mensagem não pede resposta (ex.: "ok", "obrigada", figurinha), use "resposta": "SEM_SUGESTAO".
 - Se a cliente reclamar, estiver irritada, citar Procon/Reclame Aqui/lei do consumidor, pedir reembolso/estorno, relatar defeito ou se os DADOS CONSULTADOS não resolverem a dúvida (ex.: troca aguardando análise há dias, pedido atrasado, não encontrado), marque "encaminhar": true e explique em "motivo" o que a atendente precisa ver. Mesmo assim escreva uma resposta acolhedora dizendo que vai verificar.
+- LEIA A CONVERSA INTEIRA, do início ao fim, antes de responder. Primeiro identifique a situação: (a) a cliente está ESCOLHENDO/COMPRANDO (ainda não tem pedido) ou (b) fala de um PEDIDO JÁ FEITO. Na situação (a) NUNCA peça número do pedido nem e-mail para "localizar pedido": ajude a fechar a compra.
+- Fechar compra: se a cliente já disse quais peças quer, confirme as peças e valores que aparecem na conversa. Preencha "pedido" com os itens (nome do produto como está no site, quantidade e o preço combinado se houver). Se alguma peça for personalizada/feita sob encomenda, ou se você não tiver certeza do produto ou do valor, NÃO preencha "pedido": marque "encaminhar": true com motivo "finalizar pedido" e um resumo das peças e valores combinados, e diga à cliente que a atendente vai conferir e mandar o total com o link de pagamento.
 - Responda exatamente o que a cliente perguntou agora, de forma curta. Não misture regras de outros assuntos que ela não pediu (ex.: não fale de urgência/prioridade de envio se ela só perguntou horário).
 - Se a cliente quiser retirar/buscar peça no sábado (ou domingo/feriado): diga que não abrimos aos sábados e que vai verificar com a equipe se a peça fica pronta para retirar ainda hoje; marque "encaminhar": true com motivo "retirada no sábado — ver se a peça fica pronta para retirar hoje".\n- Quando a cliente falar de um pedido/compra e os DADOS CONSULTADOS não mostrarem esse pedido, peça o NÚMERO DO PEDIDO ou o E-MAIL usado na compra para verificar antes de dar qualquer previsão (se ela disser que não sabe o número, peça o e-mail e o nome completo). Não peça CPF.
 - Se os DADOS CONSULTADOS mostrarem o pedido, cite o número do pedido e a situação (ex.: "seu pedido #4902 está com o pagamento confirmado e aguardando separação").
 - NUNCA diga que o pedido será enviado num dia específico. Diga quando a loja volta a trabalhar e que a postagem é feita em até 3 dias úteis após o pagamento, e que o rastreio chega no e-mail.
 - Peças personalizadas não têm troca nem devolução. Peças podem ser trocadas ou devolvidas em até 7 dias corridos após o recebimento, pelo Troque Fácil.
-Responda SOMENTE com JSON no formato {"resposta": "texto da mensagem", "encaminhar": false, "motivo": "", "resumo": "quando encaminhar: resumo da conversa em 2-3 frases para a atendente (o que a cliente quer, pedido/peças, o que já foi combinado)", "buscar": [{"kit": "nome do kit ou vazio", "cor": "cor do ACESSÓRIO"}]} (buscar vazio quando não for pedido de produto). A "cor" é sempre a do acessório indicada no guia (ex.: vestido pink → {"kit": "Rainha", "cor": "Esmeralda"} e {"kit": "Scarlat", "cor": "Azul"}), nunca a cor do vestido.
+Responda SOMENTE com JSON no formato {"resposta": "texto da mensagem", "encaminhar": false, "motivo": "", "resumo": "quando encaminhar: resumo da conversa em 2-3 frases para a atendente (o que a cliente quer, pedido/peças, o que já foi combinado)", "pedido": [{"produto": "nome no site", "quantidade": 1, "preco_combinado": null}], "buscar": [{"kit": "nome do kit ou vazio", "cor": "cor do ACESSÓRIO"}]} (buscar vazio quando não for pedido de produto). A "cor" é sempre a do acessório indicada no guia (ex.: vestido pink → {"kit": "Rainha", "cor": "Esmeralda"} e {"kit": "Scarlat", "cor": "Azul"}), nunca a cor do vestido.
 
 BASE DE CONHECIMENTO:
 ${base || "(vazia)"}
@@ -241,7 +243,7 @@ export async function sugerirResposta(db: SupabaseClient, conversaId: string, me
   const { data: ultimas } = await db.from("atendimento_mensagens")
     .select("id, id_externo, conversa_id, direcao, tipo, texto, midia_url, transcricao, enviada_em, nota_interna")
     .eq("conversa_id", conversaId).eq("nota_interna", false)
-    .order("enviada_em", { ascending: false }).limit(20);
+    .order("enviada_em", { ascending: false }).limit(60);
   const hist = (ultimas || []).reverse();
   const ultima = hist[hist.length - 1];
   if (!ultima || ultima.direcao !== "cliente") return { ignorado: "loja já respondeu" };
@@ -287,7 +289,7 @@ async function gerarEEnviar(db: SupabaseClient, cfg: any, conversaId: string, hi
   const textoRecente = hist.slice(-6).filter((m: any) => m.direcao === "cliente").map((m: any) => m.texto || "").join(" ");
   const consultas = conexao.canal === "instagram" ? "" : await consultarCliente(db, contato.telefone || null, textoRecente);
   const bruto = await gemini(montarPrompt(conhecimento || [], rapidas || [], hist, nome, consultas), true);
-  let saida: { resposta?: string; encaminhar?: boolean; motivo?: string; resumo?: string; buscar?: Array<string | { kit?: string; cor?: string }> } = {};
+  let saida: { resposta?: string; encaminhar?: boolean; motivo?: string; resumo?: string; pedido?: { produto?: string; quantidade?: number; preco_combinado?: number | null }[]; buscar?: Array<string | { kit?: string; cor?: string }> } = {};
   try { saida = JSON.parse(bruto.replace(/^```(?:json)?|```$/g, "").trim()); } catch { saida = { resposta: bruto }; }
   let texto = String(saida.resposta || "").trim();
   if (!texto || texto.includes("SEM_SUGESTAO")) { await db.from("atendimento_sugestoes").update({ status: "rejeitada", pergunta: "(sem sugestão)", sugestao: "SEM_SUGESTAO" }).eq("id", reg.id); return { ignorado: "sem sugestão" }; }
@@ -314,6 +316,30 @@ async function gerarEEnviar(db: SupabaseClient, cfg: any, conversaId: string, hi
   const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
   if (produtos.length) texto += "\n\n" + produtos.map((p) => `• ${p.nome} – ${brl(p.preco)}\n${p.url}`).join("\n");
 
+  // Pedido identificado pela IA: monta rascunho na Shopify com link de pagamento; se não der, encaminha
+  let rascunho: { nome?: string; link?: string; total: number } | null = null;
+  if (Array.isArray(saida.pedido) && saida.pedido.length && !saida.encaminhar) {
+    try {
+      const itens: { variantId: string; quantidade: number }[] = [];
+      const linhas: string[] = [];
+      for (const it of saida.pedido.slice(0, 10)) {
+        const achados = await acharVariante(db, String(it.produto || ""));
+        const v = achados.length === 1 && achados[0].variantes.length === 1 ? achados[0].variantes[0] : null;
+        if (!v) throw new Error(`não identifiquei com certeza: ${it.produto}`);
+        if (it.preco_combinado && Math.abs(Number(it.preco_combinado) - v.preco) > 0.01) throw new Error(`preço combinado diferente do site: ${it.produto}`);
+        const qtd = Math.max(1, Number(it.quantidade) || 1);
+        itens.push({ variantId: v.id, quantidade: qtd });
+        linhas.push(`• ${qtd}x ${achados[0].produto} – ${(v.preco * qtd).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}`);
+      }
+      rascunho = await criarRascunho(db, itens, { telefone: contato.telefone, nome });
+      texto += `\n\n${linhas.join("\n")}\nTotal: ${rascunho.total.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })} (+ frete)\nLink para finalizar: ${rascunho.link}`;
+    } catch (e) {
+      console.warn("[sugestao] pedido", e instanceof Error ? e.message : e);
+      saida.encaminhar = true;
+      saida.motivo = `finalizar pedido (${e instanceof Error ? e.message : "conferir peças e valores"})`;
+      saida.resumo = saida.resumo || `Cliente quer fechar: ${saida.pedido.map((p) => `${p.quantidade || 1}x ${p.produto}${p.preco_combinado ? ` (R$ ${p.preco_combinado})` : ""}`).join(", ")}`;
+    }
+  }
   let encaminhadaPara: string | null = null;
   if (saida.encaminhar) {
     try { encaminhadaPara = await encaminharConversa(db, conversaId, saida.motivo || "verificar o caso", saida.resumo || ""); }
@@ -333,7 +359,7 @@ async function gerarEEnviar(db: SupabaseClient, cfg: any, conversaId: string, hi
   const msg = `💬 *${nome}* · ${canal} ${conexao.nome || ""}${contato.telefone ? `\n📱 ${contato.telefone}` : ""}
 *Cliente:* ${pergunta}
 
-${saida.encaminhar ? `⚠️ *ENCAMINHADO${encaminhadaPara ? ` PARA ${encaminhadaPara.toUpperCase()}` : " PARA ATENDENTE"}:* ${saida.motivo || "verificar o caso"}${saida.resumo ? `\n📝 *Resumo:* ${saida.resumo}` : ""}\n\n` : ""}${consultas ? `🔎 *Consultado:* ${consultas.includes("TROQUE FÁCIL") ? "Troque Fácil " : ""}${consultas.includes("SHOPIFY") ? "Shopify" : ""}\n\n` : ""}✍️ *Sugestão de resposta:*
+${saida.encaminhar ? `⚠️ *ENCAMINHADO${encaminhadaPara ? ` PARA ${encaminhadaPara.toUpperCase()}` : " PARA ATENDENTE"}:* ${saida.motivo || "verificar o caso"}${saida.resumo ? `\n📝 *Resumo:* ${saida.resumo}` : ""}\n\n` : ""}${rascunho ? `🛒 *Pedido em rascunho criado na Shopify:* ${rascunho.nome} — confira antes de enviar o link\n\n` : ""}${consultas ? `🔎 *Consultado:* ${consultas.includes("TROQUE FÁCIL") ? "Troque Fácil " : ""}${consultas.includes("SHOPIFY") ? "Shopify" : ""}\n\n` : ""}✍️ *Sugestão de resposta:*
 ${texto}
 
 👉 Responda esta mensagem com *aprovado* ou *não* (ou *não: resposta certa*) · #S${reg?.codigo ?? ""}`;

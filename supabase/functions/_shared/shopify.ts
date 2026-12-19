@@ -113,3 +113,34 @@ export async function pedidosPorTelefone(db: SupabaseClient, fone: string) {
   }
   return [];
 }
+
+// Acha UM produto pelo nome/código para montar pedido (precisa de nome bem específico)
+export async function acharVariante(db: SupabaseClient, termo: string) {
+  const l = await lojaShopify(db);
+  const t = termo.replace(/["\\]/g, " ").trim();
+  if (!t) return [];
+  const q = ["status:active", ...t.split(/\s+/).filter((w) => w.length > 1).map((w) => `title:*${w}*`)].join(" AND ");
+  const r = await gql(l, `query($q: String!) { products(first: 3, query: $q) { nodes { title totalInventory
+    variants(first: 5) { nodes { id title price inventoryQuantity availableForSale } } } } }`, { q });
+  return (r.data?.products?.nodes || []).map((p: any) => ({
+    produto: p.title, estoque: p.totalInventory,
+    variantes: (p.variants?.nodes || []).filter((v: any) => v.availableForSale !== false).map((v: any) => ({ id: v.id, nome: v.title, preco: Number(v.price) })),
+  }));
+}
+
+// Cria um pedido em rascunho na Shopify e devolve o link de pagamento (a cliente paga pelo link)
+export async function criarRascunho(db: SupabaseClient, itens: { variantId: string; quantidade: number }[], cliente: { telefone?: string | null; nome?: string | null }) {
+  const l = await lojaShopify(db);
+  const r = await gql(l, `mutation($input: DraftOrderInput!) { draftOrderCreate(input: $input) {
+    draftOrder { id name invoiceUrl totalPriceSet { shopMoney { amount } } } userErrors { field message } } }`, {
+    input: {
+      lineItems: itens.map((i) => ({ variantId: i.variantId, quantity: i.quantidade })),
+      note: `Criado pela IA do atendimento para ${cliente.nome || "cliente"} (${cliente.telefone || ""}). Conferir antes de enviar.`,
+      tags: ["atendimento-ia"],
+    },
+  });
+  const erros = r.data?.draftOrderCreate?.userErrors || r.errors;
+  if (erros?.length) throw new Error(`Shopify rascunho: ${JSON.stringify(erros).slice(0, 200)}`);
+  const d = r.data?.draftOrderCreate?.draftOrder;
+  return { nome: d?.name, link: d?.invoiceUrl, total: Number(d?.totalPriceSet?.shopMoney?.amount || 0) };
+}
