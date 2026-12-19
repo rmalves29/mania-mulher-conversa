@@ -34,7 +34,7 @@ export async function consultarCliente(db: SupabaseClient, telefone: string | nu
           `- Protocolo ${r.protocol || "?"} · pedido ${r.order_number || "?"} · status: ${STATUS_TROCA[r.status] || r.status} · aberta em ${String(r.created_at).slice(0, 10)}` +
           (r.deadline_at ? ` · prazo ${r.deadline_at}` : "") + (r.posting_code ? ` · código de postagem ${r.posting_code}` : "") +
           (r.reversa_status ? ` · reversa: ${r.reversa_status}` : "") + (r.coupon_code ? ` · cupom gerado ${r.coupon_code}` : "") +
-          (r.refund_amount ? ` · reembolso R$ ${r.refund_amount}` : "") + (r.completed_at ? ` · concluída em ${String(r.completed_at).slice(0, 10)}` : "")).join("\n"));
+          (r.refund_amount ? ` · reembolso R$ ${r.refund_amount}` : "") + (r.completed_at ? ` · concluída em ${String(r.completed_at).slice(0, 10)} (há ${Math.floor((Date.now() - new Date(r.completed_at).getTime()) / 86400000)} dias — estorno já feito; Pix cai em até 24h após a conclusão${(Date.now() - new Date(r.completed_at).getTime()) > 3 * 86400000 ? "; se a cliente diz que não recebeu, ENCAMINHAR" : ""})` : "")).join("\n"));
       } else {
         partes.push(`TROQUE FÁCIL: nenhuma solicitação encontrada com o telefone desta cliente. Para abrir a troca/devolução ela usa ${TROQUE_FACIL_URL}`);
       }
