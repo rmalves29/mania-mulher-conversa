@@ -137,6 +137,94 @@ export type Database = {
           },
         ]
       }
+      afl_tiktok_conexoes: {
+        Row: {
+          access_expira: string | null
+          access_token: string | null
+          atualizado_em: string | null
+          criado_em: string | null
+          refresh_expira: string | null
+          refresh_token: string | null
+          regiao: string | null
+          shop_cipher: string | null
+          shop_id: string
+          shop_nome: string | null
+          ultima_sync: string | null
+          vendedor: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          access_expira?: string | null
+          access_token?: string | null
+          atualizado_em?: string | null
+          criado_em?: string | null
+          refresh_expira?: string | null
+          refresh_token?: string | null
+          regiao?: string | null
+          shop_cipher?: string | null
+          shop_id: string
+          shop_nome?: string | null
+          ultima_sync?: string | null
+          vendedor?: string | null
+        }
+        Update: {
+          access_expira?: string | null
+          access_token?: string | null
+          atualizado_em?: string | null
+          criado_em?: string | null
+          refresh_expira?: string | null
+          refresh_token?: string | null
+          regiao?: string | null
+          shop_cipher?: string | null
+          shop_id?: string
+          shop_nome?: string | null
+          ultima_sync?: string | null
+          vendedor?: string | null
+        }
+        Relationships: []
+      }
+      afl_tiktok_pedidos: {
+        Row: {
+          criado_em: string | null
+          itens: Json | null
+          moeda: string | null
+          order_id: string
+          shop_id: string | null
+          sincronizado_em: string | null
+          status: string | null
+          total: number | null
+        }
+        ComputedFields: never
+        Insert: {
+          criado_em?: string | null
+          itens?: Json | null
+          moeda?: string | null
+          order_id: string
+          shop_id?: string | null
+          sincronizado_em?: string | null
+          status?: string | null
+          total?: number | null
+        }
+        Update: {
+          criado_em?: string | null
+          itens?: Json | null
+          moeda?: string | null
+          order_id?: string
+          shop_id?: string | null
+          sincronizado_em?: string | null
+          status?: string | null
+          total?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "afl_tiktok_pedidos_shop_id_fkey"
+            columns: ["shop_id"]
+            isOneToOne: false
+            referencedRelation: "afl_tiktok_conexoes"
+            referencedColumns: ["shop_id"]
+          },
+        ]
+      }
       atendimento_atendentes: {
         Row: {
           ativo: boolean
@@ -274,6 +362,33 @@ export type Database = {
           },
         ]
       }
+      atendimento_conexoes_tokens: {
+        Row: {
+          conexao_id: string
+          criado_em: string
+          uazapi_token: string
+        }
+        ComputedFields: never
+        Insert: {
+          conexao_id: string
+          criado_em?: string
+          uazapi_token: string
+        }
+        Update: {
+          conexao_id?: string
+          criado_em?: string
+          uazapi_token?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "atendimento_conexoes_tokens_conexao_id_fkey"
+            columns: ["conexao_id"]
+            isOneToOne: true
+            referencedRelation: "atendimento_conexoes"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       atendimento_config: {
         Row: {
           chave: string
@@ -379,8 +494,10 @@ export type Database = {
           atendente_id: string | null
           conexao_id: string
           contato_id: string
+          grupo: boolean
           id: string
           status: string
+          transferida_em: string | null
           ultima_mensagem_direcao: string | null
           ultima_mensagem_em: string | null
         }
@@ -390,8 +507,10 @@ export type Database = {
           atendente_id?: string | null
           conexao_id: string
           contato_id: string
+          grupo?: boolean
           id?: string
           status?: string
+          transferida_em?: string | null
           ultima_mensagem_direcao?: string | null
           ultima_mensagem_em?: string | null
         }
@@ -400,8 +519,10 @@ export type Database = {
           atendente_id?: string | null
           conexao_id?: string
           contato_id?: string
+          grupo?: boolean
           id?: string
           status?: string
+          transferida_em?: string | null
           ultima_mensagem_direcao?: string | null
           ultima_mensagem_em?: string | null
         }
@@ -576,6 +697,25 @@ export type Database = {
         }
         Relationships: []
       }
+      atendimento_integracoes_tokens: {
+        Row: {
+          atualizado_em: string
+          chave: string
+          valor: NonNullable<Json>
+        }
+        ComputedFields: never
+        Insert: {
+          atualizado_em?: string
+          chave: string
+          valor: NonNullable<Json>
+        }
+        Update: {
+          atualizado_em?: string
+          chave?: string
+          valor?: NonNullable<Json>
+        }
+        Relationships: []
+      }
       atendimento_marcacoes: {
         Row: {
           automatica: boolean
@@ -632,6 +772,7 @@ export type Database = {
       atendimento_mensagens: {
         Row: {
           autor_id: string | null
+          autor_nome: string | null
           busca: unknown
           conversa_id: string
           direcao: string
@@ -649,6 +790,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           autor_id?: string | null
+          autor_nome?: string | null
           busca?: never
           conversa_id: string
           direcao: string
@@ -665,6 +807,7 @@ export type Database = {
         }
         Update: {
           autor_id?: string | null
+          autor_nome?: string | null
           busca?: never
           conversa_id?: string
           direcao?: string
@@ -956,6 +1099,67 @@ export type Database = {
         }
         Relationships: []
       }
+      atendimento_sugestoes: {
+        Row: {
+          codigo: number
+          conhecimento_id: string | null
+          conversa_id: string | null
+          criado_em: string
+          decidido_em: string | null
+          grupo_msg_id: string | null
+          id: string
+          mensagem_id: string | null
+          pergunta: string
+          resposta_final: string | null
+          status: string
+          sugestao: string
+        }
+        ComputedFields: never
+        Insert: {
+          codigo?: number
+          conhecimento_id?: string | null
+          conversa_id?: string | null
+          criado_em?: string
+          decidido_em?: string | null
+          grupo_msg_id?: string | null
+          id?: string
+          mensagem_id?: string | null
+          pergunta: string
+          resposta_final?: string | null
+          status?: string
+          sugestao: string
+        }
+        Update: {
+          codigo?: number
+          conhecimento_id?: string | null
+          conversa_id?: string | null
+          criado_em?: string
+          decidido_em?: string | null
+          grupo_msg_id?: string | null
+          id?: string
+          mensagem_id?: string | null
+          pergunta?: string
+          resposta_final?: string | null
+          status?: string
+          sugestao?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "atendimento_sugestoes_conhecimento_id_fkey"
+            columns: ["conhecimento_id"]
+            isOneToOne: false
+            referencedRelation: "atendimento_conhecimento"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "atendimento_sugestoes_conversa_id_fkey"
+            columns: ["conversa_id"]
+            isOneToOne: false
+            referencedRelation: "atendimento_conversas"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       atendimento_transferencias: {
         Row: {
           conversa_id: string
@@ -1154,6 +1358,213 @@ export type Database = {
           updated_at?: string
         }
         Relationships: []
+      }
+      nfa_canais: {
+        Row: {
+          atualizado_em: string
+          bling_loja_id: number
+          campanha_fim: string | null
+          campanha_inicio: string | null
+          criado_em: string
+          desconto_pct: number
+          emitir_nota: boolean
+          id: string
+          nome: string
+          oculto: boolean
+          processar_desde: string
+          simulacao: boolean
+          situacoes_ids: number[]
+          tipo: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          atualizado_em?: string
+          bling_loja_id: number
+          campanha_fim?: string | null
+          campanha_inicio?: string | null
+          criado_em?: string
+          desconto_pct?: number
+          emitir_nota?: boolean
+          id?: string
+          nome: string
+          oculto?: boolean
+          processar_desde?: string
+          simulacao?: boolean
+          situacoes_ids?: number[]
+          tipo?: string | null
+          user_id: string
+        }
+        Update: {
+          atualizado_em?: string
+          bling_loja_id?: number
+          campanha_fim?: string | null
+          campanha_inicio?: string | null
+          criado_em?: string
+          desconto_pct?: number
+          emitir_nota?: boolean
+          id?: string
+          nome?: string
+          oculto?: boolean
+          processar_desde?: string
+          simulacao?: boolean
+          situacoes_ids?: number[]
+          tipo?: string | null
+          user_id?: string
+        }
+        Relationships: []
+      }
+      nfa_contas_bling: {
+        Row: {
+          access_token: string | null
+          atualizado_em: string
+          conectado_em: string | null
+          expira_em: string | null
+          refresh_token: string | null
+          status: string
+          ultimo_erro: string | null
+          ultimo_processamento: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          access_token?: string | null
+          atualizado_em?: string
+          conectado_em?: string | null
+          expira_em?: string | null
+          refresh_token?: string | null
+          status?: string
+          ultimo_erro?: string | null
+          ultimo_processamento?: string | null
+          user_id: string
+        }
+        Update: {
+          access_token?: string | null
+          atualizado_em?: string
+          conectado_em?: string | null
+          expira_em?: string | null
+          refresh_token?: string | null
+          status?: string
+          ultimo_erro?: string | null
+          ultimo_processamento?: string | null
+          user_id?: string
+        }
+        Relationships: []
+      }
+      nfa_oauth_estados: {
+        Row: {
+          criado_em: string
+          expira_em: string
+          state: string
+          usado_em: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          criado_em?: string
+          expira_em: string
+          state: string
+          usado_em?: string | null
+          user_id: string
+        }
+        Update: {
+          criado_em?: string
+          expira_em?: string
+          state?: string
+          usado_em?: string | null
+          user_id?: string
+        }
+        Relationships: []
+      }
+      nfa_pedidos: {
+        Row: {
+          acao: string
+          bling_pedido_id: number
+          campanha_pct: number | null
+          canal_id: string | null
+          data_pedido: string | null
+          desconto_antes: number | null
+          desconto_depois: number | null
+          erro: string | null
+          frete: number | null
+          id: string
+          motivo: string | null
+          nfe_id: number | null
+          nfe_numero: string | null
+          nfe_situacao: string | null
+          numero: string | null
+          numero_loja: string | null
+          processado_em: string
+          simulacao: boolean
+          tentativas: number
+          total_antes: number | null
+          total_final: number | null
+          total_produtos: number | null
+          user_id: string
+          valor_pago: number | null
+        }
+        ComputedFields: never
+        Insert: {
+          acao: string
+          bling_pedido_id: number
+          campanha_pct?: number | null
+          canal_id?: string | null
+          data_pedido?: string | null
+          desconto_antes?: number | null
+          desconto_depois?: number | null
+          erro?: string | null
+          frete?: number | null
+          id?: string
+          motivo?: string | null
+          nfe_id?: number | null
+          nfe_numero?: string | null
+          nfe_situacao?: string | null
+          numero?: string | null
+          numero_loja?: string | null
+          processado_em?: string
+          simulacao?: boolean
+          tentativas?: number
+          total_antes?: number | null
+          total_final?: number | null
+          total_produtos?: number | null
+          user_id: string
+          valor_pago?: number | null
+        }
+        Update: {
+          acao?: string
+          bling_pedido_id?: number
+          campanha_pct?: number | null
+          canal_id?: string | null
+          data_pedido?: string | null
+          desconto_antes?: number | null
+          desconto_depois?: number | null
+          erro?: string | null
+          frete?: number | null
+          id?: string
+          motivo?: string | null
+          nfe_id?: number | null
+          nfe_numero?: string | null
+          nfe_situacao?: string | null
+          numero?: string | null
+          numero_loja?: string | null
+          processado_em?: string
+          simulacao?: boolean
+          tentativas?: number
+          total_antes?: number | null
+          total_final?: number | null
+          total_produtos?: number | null
+          user_id?: string
+          valor_pago?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "nfa_pedidos_canal_id_fkey"
+            columns: ["canal_id"]
+            isOneToOne: false
+            referencedRelation: "nfa_canais"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       order_items: {
         Row: {
@@ -1395,6 +1806,7 @@ export type Database = {
           posting_code: string | null
           protocol: string
           refund_amount: number | null
+          reversa_entregue_em: string | null
           reversa_previsao_entrega: string | null
           reversa_status: string | null
           reversa_status_checked_at: string | null
@@ -1429,6 +1841,7 @@ export type Database = {
           posting_code?: string | null
           protocol?: string
           refund_amount?: number | null
+          reversa_entregue_em?: string | null
           reversa_previsao_entrega?: string | null
           reversa_status?: string | null
           reversa_status_checked_at?: string | null
@@ -1462,6 +1875,7 @@ export type Database = {
           posting_code?: string | null
           protocol?: string
           refund_amount?: number | null
+          reversa_entregue_em?: string | null
           reversa_previsao_entrega?: string | null
           reversa_status?: string | null
           reversa_status_checked_at?: string | null
@@ -1708,9 +2122,40 @@ export type Database = {
       }
     }
     Views: {
-      [_ in never]: never
+      nfa_minha_conta: {
+        Row: {
+          conectado_em: string | null
+          expira_em: string | null
+          status: string | null
+          ultimo_erro: string | null
+          ultimo_processamento: string | null
+          user_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          conectado_em?: string | null
+          expira_em?: string | null
+          status?: string | null
+          ultimo_erro?: string | null
+          ultimo_processamento?: string | null
+          user_id?: string | null
+        }
+        Update: {
+          conectado_em?: string | null
+          expira_em?: string | null
+          status?: string | null
+          ultimo_erro?: string | null
+          ultimo_processamento?: string | null
+          user_id?: string | null
+        }
+        Relationships: []
+      }
     }
     Functions: {
+      afl_limpeza_retencao: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       atendimento_eh_admin: {
         Args: Record<PropertyKey, never>
         Returns: boolean
@@ -1720,6 +2165,55 @@ export type Database = {
         Returns: boolean
       }
       atendimento_meu_id: { Args: Record<PropertyKey, never>; Returns: string }
+      atendimento_ultimas_mensagens: {
+        Args: { ids: string[] }
+        Returns: {
+          autor_id: string | null
+          autor_nome: string | null
+          busca: unknown
+          conversa_id: string
+          direcao: string
+          enviada_em: string
+          id: string
+          id_externo: string | null
+          midia_url: string | null
+          nota_interna: boolean
+          origem: string
+          produto_shopify_id: string | null
+          texto: string | null
+          tipo: string
+          transcricao: string | null
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "atendimento_mensagens"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      atendimento_ultimos_atendimentos: {
+        Args: { ids: string[] }
+        Returns: {
+          atendente_id: string | null
+          comprou: boolean
+          conversa_id: string
+          finalizado_automatico: boolean
+          finalizado_em: string | null
+          id: string
+          iniciado_em: string
+          pedido_shopify: string | null
+          primeira_resposta_em: string | null
+          resolvido_pela_ia: boolean
+          resumo: string | null
+          valor_venda: number | null
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "atendimento_atendimentos"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
       atendimento_vejo_conversa: { Args: { c: string }; Returns: boolean }
     }
     Enums: {
