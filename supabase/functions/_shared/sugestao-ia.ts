@@ -165,7 +165,7 @@ Regras:
 - Se a última mensagem não pede resposta (ex.: "ok", "obrigada", figurinha), use "resposta": "SEM_SUGESTAO".
 - Se a cliente reclamar, estiver irritada, citar Procon/Reclame Aqui/lei do consumidor, pedir reembolso/estorno, relatar defeito ou se os DADOS CONSULTADOS não resolverem a dúvida (ex.: troca aguardando análise há dias, pedido atrasado, não encontrado), marque "encaminhar": true e explique em "motivo" o que a atendente precisa ver. Mesmo assim escreva uma resposta acolhedora dizendo que vai verificar.
 - LEIA A CONVERSA INTEIRA, do início ao fim, antes de responder. Primeiro identifique a situação: (a) a cliente está ESCOLHENDO/COMPRANDO (ainda não tem pedido) ou (b) fala de um PEDIDO JÁ FEITO. Na situação (a) NUNCA peça número do pedido nem e-mail para "localizar pedido": ajude a fechar a compra.
-- Fechar compra: se a cliente já disse quais peças quer, confirme as peças e valores que aparecem na conversa. Preencha "pedido" com os itens (nome do produto como está no site, quantidade e o preço combinado se houver). Se alguma peça for personalizada/feita sob encomenda, ou se você não tiver certeza do produto ou do valor, NÃO preencha "pedido": marque "encaminhar": true com motivo "finalizar pedido" e um resumo das peças e valores combinados, e diga à cliente que a atendente vai conferir e mandar o total com o link de pagamento.
+- Fechar compra: quando a cliente quiser finalizar, marque "encaminhar": true, motivo "finalizar pedido", e resuma as peças, quantidades e valores já informados. Nunca crie pedido nem envie link de pagamento. Diga apenas que vai conferir os detalhes para finalizar.
 - Só cite valores que aparecem ESCRITOS na conversa ou nos dados consultados. Nunca calcule, estime ou invente preço de kit ou peça.
 - Responda exatamente o que a cliente perguntou agora, de forma curta. Não misture regras de outros assuntos que ela não pediu (ex.: não fale de urgência/prioridade de envio se ela só perguntou horário).
 - Se a cliente quiser retirar/buscar peça no sábado (ou domingo/feriado): diga que não abrimos aos sábados e que vai verificar com a equipe se a peça fica pronta para retirar ainda hoje; marque "encaminhar": true com motivo "retirada no sábado — ver se a peça fica pronta para retirar hoje".\n- Quando a cliente falar de um pedido/compra e os DADOS CONSULTADOS não mostrarem esse pedido, peça o NÚMERO DO PEDIDO ou o E-MAIL usado na compra para verificar antes de dar qualquer previsão (se ela disser que não sabe o número, peça o e-mail e o nome completo). Não peça CPF.
@@ -330,7 +330,15 @@ async function gerarEEnviar(db: SupabaseClient, cfg: any, conversaId: string, hi
 
   // Pedido identificado pela IA: monta rascunho na Shopify com link de pagamento; se não der, encaminha
   let rascunho: { nome?: string; link?: string; total: number } | null = null;
-  if (Array.isArray(saida.pedido) && saida.pedido.length && !saida.encaminhar) {
+  // Pausa temporária: fechamento exclusivamente humano.
+  const fechamentoAutomaticoAtivo = false;
+  if (!fechamentoAutomaticoAtivo && Array.isArray(saida.pedido) && saida.pedido.length) {
+    saida.encaminhar = true;
+    saida.motivo = saida.motivo || "finalizar pedido";
+    saida.resumo = saida.resumo || `Cliente quer fechar: ${saida.pedido.map(p => `${p.quantidade || 1}x ${p.produto}`).join(", ")}`;
+    texto = "Vou conferir os detalhes do seu pedido para finalizar.";
+  }
+  if (fechamentoAutomaticoAtivo && Array.isArray(saida.pedido) && saida.pedido.length && !saida.encaminhar) {
     try {
       const itens: { variantId: string; quantidade: number }[] = [];
       const linhas: string[] = [];
