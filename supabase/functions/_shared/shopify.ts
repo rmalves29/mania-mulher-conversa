@@ -146,3 +146,30 @@ export async function criarRascunho(db: SupabaseClient, itens: { variantId: stri
   const d = r.data?.draftOrderCreate?.draftOrder;
   return { nome: d?.name, link: d?.invoiceUrl, total: Number(d?.totalPriceSet?.shopMoney?.amount || 0) };
 }
+
+// Pedido com dados de pagamento, frete e eventos do rastreio (para as respostas automáticas aprovadas).
+const CAMPOS_DETALHE = `name createdAt processedAt cancelledAt displayFinancialStatus
+      transactions(first: 5) { kind status processedAt }
+      totalPriceSet { shopMoney { amount } }
+      shippingLine { title code }
+      lineItems(first: 10) { nodes { title quantity } }
+      fulfillments(first: 3) { status displayStatus createdAt deliveredAt trackingInfo(first: 1) { number url }
+        events(first: 15, sortKey: HAPPENED_AT, reverse: true) { nodes { status happenedAt message } } }`;
+
+// Nós brutos dos pedidos: por busca ("name:#1234", "email:x@y") ou, sem busca, pelo telefone da cliente.
+export async function pedidosDetalhados(db: SupabaseClient, alvo: { busca?: string; telefone?: string }): Promise<any[]> {
+  const l = await lojaShopify(db);
+  if (alvo.busca) {
+    const r = await gql(l, `query($q: String!) { orders(first: 3, query: $q, sortKey: CREATED_AT, reverse: true) { nodes { ${CAMPOS_DETALHE} } } }`, { q: alvo.busca });
+    if (r.errors?.length) throw new Error(`Shopify: ${JSON.stringify(r.errors).slice(0, 200)}`);
+    return r.data?.orders?.nodes || [];
+  }
+  const Q = `query($q: String!) { customers(first: 1, query: $q) { nodes { orders(first: 3, sortKey: CREATED_AT, reverse: true) { nodes { ${CAMPOS_DETALHE} } } } } }`;
+  for (const v of variacoesTelefone(alvo.telefone || "")) {
+    const r = await gql(l, Q, { q: `phone:${v}` });
+    if (r.errors?.length) throw new Error(`Shopify: ${JSON.stringify(r.errors).slice(0, 200)}`);
+    const c = r.data?.customers?.nodes?.[0];
+    if (c) return c.orders?.nodes || [];
+  }
+  return [];
+}

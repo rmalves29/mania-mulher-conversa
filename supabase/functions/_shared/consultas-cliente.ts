@@ -7,7 +7,7 @@ export const TROQUE_FACIL_URL = "https://troquefacil.maniadmulher.com/";
 const RASTREIO_TROCAS_URL = "https://troquefacil.maniadmulher.com/api/public/rastreio-trocas";
 
 // Pede ao Troque Fácil para atualizar o rastreio dos Correios desta troca agora (máx. 6s).
-async function atualizarRastreio(protocolo: string) {
+export async function atualizarRastreio(protocolo: string) {
   try {
     await fetch(`${RASTREIO_TROCAS_URL}?protocolo=${encodeURIComponent(protocolo)}`, { method: "POST", signal: AbortSignal.timeout(6000) });
   } catch { /* segue com o último status salvo */ }

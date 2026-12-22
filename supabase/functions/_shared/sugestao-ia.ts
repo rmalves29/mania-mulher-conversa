@@ -6,6 +6,8 @@ import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.45.4
 import { acharVariante, buscarProdutos, criarRascunho, type ProdutoShopify } from "./shopify.ts";
 import { baixarMidia, BUCKET } from "./whatsapp-midia.ts";
 import { consultarCliente } from "./consultas-cliente.ts";
+import { avaliarAutomatico } from "./resposta-automatica.ts";
+import type { Decisao } from "./regras-automaticas.ts";
 
 const UAZ_URL = (Deno.env.get("UAZAPI_URL") || "").replace(/\/+$/, "");
 const UAZ_ADMIN = Deno.env.get("UAZAPI_ADMIN_TOKEN") || "";
@@ -217,6 +219,46 @@ async function encaminharConversa(db: SupabaseClient, conversaId: string, motivo
   return para?.nome || null;
 }
 
+export const classificarComGemini = (prompt: string) => gemini(prompt, true);
+
+// Resposta automática aprovada: envia direto para a cliente (sem grupo) e, se for o caso, encaminha com nota interna.
+// Só entra aqui quando a regra em regras-automaticas.ts decidiu; liga-se com "automatico": true na configuração "sugestoes_ia".
+async function aplicarAutomatica(db: SupabaseClient, conversaId: string, d: Decisao, ultimaClienteEm: string, regId: string, pergunta: string) {
+  const { data: conv } = await db.from("atendimento_conversas")
+    .select("id, status, conexao_id, contato:atendimento_contatos(telefone)").eq("id", conversaId).maybeSingle();
+  const fone = soDigitos((conv as any)?.contato?.telefone);
+  if (!conv || !fone) throw new Error("conversa sem telefone");
+  // Alguém da equipe respondeu enquanto a IA consultava: não envia nada
+  const { count } = await db.from("atendimento_mensagens").select("id", { count: "exact", head: true })
+    .eq("conversa_id", conversaId).neq("direcao", "cliente").eq("nota_interna", false).gt("enviada_em", ultimaClienteEm);
+  if (count) throw new Error("conversa já respondida");
+  const { data: tk } = await db.from("atendimento_conexoes_tokens").select("uazapi_token").eq("conexao_id", (conv as any).conexao_id).maybeSingle();
+  if (!tk?.uazapi_token) throw new Error("número da conversa sem conexão");
+  const r = await uaz("/send/text", { token: tk.uazapi_token, body: { number: fone, text: d.texto } });
+  // A partir daqui a cliente já recebeu: falhas de gravação só são registradas, nunca geram segunda resposta
+  try {
+    const enviadaEm = new Date().toISOString();
+    const idExterno = r?.messageid || r?.id || r?.key?.id || null;
+    await db.from("atendimento_mensagens").insert({
+      conversa_id: conversaId, direcao: "ia", origem: "automatica", tipo: "texto", texto: d.texto,
+      id_externo: idExterno ? String(idExterno) : null, nota_interna: false, enviada_em: enviadaEm, autor_nome: "IA (automática)",
+    });
+    if (d.acao === "encaminhar") {
+      // Continua na fila de quem precisa responder: só atualiza a hora e encaminha com a nota
+      await db.from("atendimento_conversas").update({ ultima_mensagem_em: enviadaEm }).eq("id", conversaId);
+      await encaminharConversa(db, conversaId, d.motivo, d.nota);
+    } else {
+      await db.from("atendimento_conversas").update({
+        ultima_mensagem_em: enviadaEm, ultima_mensagem_direcao: "atendente", aguardando_resposta_desde: null,
+        status: (conv as any).status === "finalizado" ? "finalizado" : "aguardando_cliente",
+      }).eq("id", conversaId);
+    }
+    await db.from("atendimento_sugestoes").update({
+      pergunta, sugestao: d.texto, resposta_final: d.texto, status: "aprovada", decidido_em: enviadaEm,
+    }).eq("id", regId);
+  } catch (e) { console.error("[automatica] gravação após envio", e instanceof Error ? e.message : e); }
+}
+
 // Transcreve áudio da cliente com o Gemini e guarda em atendimento_mensagens.transcricao
 export async function transcrever(db: SupabaseClient, m: any): Promise<string | null> {
   if (m.transcricao) return m.transcricao;
@@ -292,6 +334,25 @@ async function gerarEEnviar(db: SupabaseClient, cfg: any, conversaId: string, hi
   const contato: any = (conv as any)?.contato || {};
   const conexao: any = (conv as any)?.conexao || {};
   const nome = contato.nome || contato.instagram_usuario || contato.telefone || "Cliente";
+
+  // Regras aprovadas de resposta automática (pedido/rastreio e troca). Se nenhuma se aplica, segue para o grupo.
+  if (cfg.automatico === true && conexao.canal === "whatsapp") {
+    let enviada = false;
+    try {
+      const av = await avaliarAutomatico(db, { telefone: contato.telefone || null, hist, classificar: classificarComGemini });
+      console.log("[automatica]", conversaId, av.decisao ? `${av.decisao.acao}:${av.decisao.regra}` : `sem regra (${av.porque})`);
+      if (av.decisao) {
+        const ult = hist[hist.length - 1];
+        const perguntaAuto = hist.filter((m: any, i: number) => m.direcao === "cliente" && hist.slice(i).every((x: any) => x.direcao === "cliente")).map((m: any) => m.texto || `[${m.tipo}]`).join(" / ").slice(0, 1200);
+        await aplicarAutomatica(db, conversaId, av.decisao, ult.enviada_em, reg.id, perguntaAuto);
+        enviada = true;
+        return { automatica: true, acao: av.decisao.acao, regra: av.decisao.regra };
+      }
+    } catch (e) {
+      console.warn("[automatica] não aplicada, segue para o grupo:", e instanceof Error ? e.message : e);
+      if (enviada) return { automatica: true };
+    }
+  }
 
   const [{ data: conhecimento }, { data: rapidas }] = await Promise.all([
     db.from("atendimento_conhecimento").select("assunto, pergunta, resposta").neq("status", "rejeitada").limit(200),

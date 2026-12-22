@@ -2,7 +2,8 @@
 // Ações: criar, qrcode, status, importar, desconectar (só admin), enviar e midia (equipe).
 // Os tokens das instâncias ficam em atendimento_conexoes_tokens, que só o servidor lê.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
-import { lerAprovacoes, sugerirResposta, transcreverLote } from "../_shared/sugestao-ia.ts";
+import { classificarComGemini, lerAprovacoes, sugerirResposta, transcreverLote } from "../_shared/sugestao-ia.ts";
+import { avaliarAutomatico } from "../_shared/resposta-automatica.ts";
 import { processarGrupo, processarHistoricoEmLote } from "../_shared/whatsapp-processar.ts";
 import { baixarMidia, BUCKET } from "../_shared/whatsapp-midia.ts";
 import { apagarConexao } from "../_shared/apagar-conexao.ts";
@@ -66,16 +67,23 @@ Deno.serve(async (req) => {
 
     // Quem está chamando
     const jwt = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-    const { data: u } = await db.auth.getUser(jwt);
-    if (!u?.user) return json({ error: "Faça login novamente." }, 401);
-    const { data: eu } = await db.from("atendimento_atendentes").select("id, papel, ativo").eq("auth_user_id", u.user.id).maybeSingle();
+    const body = await req.json().catch(() => ({}));
+    const acao = String(body.acao || "");
+    // A simulação (só leitura, nada é enviado) também aceita a chave de serviço, para testes do servidor.
+    // A chave só vale se conseguir usar a API de administração do Auth (exclusiva da chave de serviço).
+    let servico = false;
+    if (acao === "simular_automatico" && jwt.length > 20 && !(await db.auth.getUser(jwt)).data?.user) {
+      const { error } = await createClient(SUPABASE_URL, jwt, { auth: { persistSession: false } }).auth.admin.listUsers({ page: 1, perPage: 1 });
+      servico = !error;
+    }
+    const { data: u } = servico ? { data: null } : await db.auth.getUser(jwt);
+    if (!servico && !u?.user) return json({ error: "Faça login novamente." }, 401);
+    const { data: eu } = servico ? { data: { id: "", papel: "admin", ativo: true } }
+      : await db.from("atendimento_atendentes").select("id, papel, ativo").eq("auth_user_id", u!.user!.id).maybeSingle();
     if (!eu?.ativo) return json({ error: "Usuário sem acesso ao atendimento." }, 403);
     const admin = eu.papel === "admin";
 
-    const body = await req.json().catch(() => ({}));
-    const acao = String(body.acao || "");
-
-    if (["criar", "qrcode", "status", "desconectar", "importar", "historico_status", "excluir", "testar_sugestao", "ler_aprovacoes", "transcrever_audios", "reconfigurar_webhooks", "importar_grupos"].includes(acao) && !admin) {
+    if (["criar", "qrcode", "status", "desconectar", "importar", "historico_status", "excluir", "testar_sugestao", "simular_automatico", "ler_aprovacoes", "transcrever_audios", "reconfigurar_webhooks", "importar_grupos"].includes(acao) && !admin) {
       return json({ error: "Só o administrador gerencia conexões." }, 403);
     }
 
@@ -212,6 +220,28 @@ Deno.serve(async (req) => {
       const conversaId = String(body.conversa_id || "");
       if (!/^[0-9a-f-]{36}$/i.test(conversaId)) return json({ error: "Conversa inválida." }, 400);
       return json(await sugerirResposta(db, conversaId, "", { esperar: false }));
+    }
+
+    // Simulação das respostas automáticas: consulta e decide, mas NÃO envia nem grava nada (teste do admin).
+    // Com conversa_id usa a conversa real; sem ele, usa telefone + mensagens informadas.
+    if (acao === "simular_automatico") {
+      let telefone = body.telefone ? String(body.telefone) : null;
+      let hist: any[] = Array.isArray(body.mensagens) ? body.mensagens : [];
+      if (body.conversa_id) {
+        const conversaId = String(body.conversa_id);
+        if (!/^[0-9a-f-]{36}$/i.test(conversaId)) return json({ error: "Conversa inválida." }, 400);
+        const { data: conv } = await db.from("atendimento_conversas").select("contato:atendimento_contatos(telefone)").eq("id", conversaId).maybeSingle();
+        telefone = (conv as any)?.contato?.telefone || null;
+        if (!hist.length) {
+          const { data: ult } = await db.from("atendimento_mensagens").select("direcao, tipo, texto, transcricao, enviada_em")
+            .eq("conversa_id", conversaId).eq("nota_interna", false).order("enviada_em", { ascending: false }).limit(60);
+          hist = (ult || []).reverse().map((m: any) => ({ ...m, texto: m.texto || m.transcricao }));
+        }
+      }
+      const agora = body.agora ? new Date(String(body.agora)) : new Date();
+      if (Number.isNaN(agora.getTime())) return json({ error: "Data inválida." }, 400);
+      const av = await avaliarAutomatico(db, { telefone, hist, classificar: classificarComGemini, agora, numeroPedido: body.numero_pedido ? String(body.numero_pedido) : "" });
+      return json({ simulacao: true, enviado: false, ...av });
     }
 
     if (acao === "ler_aprovacoes") return json(await lerAprovacoes(db, true));
