@@ -2,7 +2,7 @@
 // Ações: criar, qrcode, status, importar, desconectar (só admin), enviar e midia (equipe).
 // Os tokens das instâncias ficam em atendimento_conexoes_tokens, que só o servidor lê.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
-import { classificarComGemini, lerAprovacoes, sugerirResposta, transcreverLote } from "../_shared/sugestao-ia.ts";
+import { aprenderComEquipe, classificarComGemini, lerAprovacoes, sugerirResposta, transcreverLote } from "../_shared/sugestao-ia.ts";
 import { avaliarAutomatico } from "../_shared/resposta-automatica.ts";
 import { processarGrupo, processarHistoricoEmLote } from "../_shared/whatsapp-processar.ts";
 import { baixarMidia, BUCKET } from "../_shared/whatsapp-midia.ts";
@@ -274,6 +274,7 @@ Deno.serve(async (req) => {
       for (const c of cons || []) { try { await configurarWebhook(await tokenDa(c.id)); feitos.push(c.nome); } catch (e) { console.error("[webhook]", c.nome, e instanceof Error ? e.message : e); } }
       return json({ ok: true, feitos });
     }
+    if (acao === "aprender_equipe") return json(await aprenderComEquipe(db, true));
     if (acao === "transcrever_audios") return json(await transcreverLote(db, Math.min(8, Number(body.quantidade) || 4)));
 
     if (acao === "excluir") {

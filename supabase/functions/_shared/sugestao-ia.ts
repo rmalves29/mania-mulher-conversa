@@ -538,7 +538,7 @@ export async function lerAprovacoes(db: SupabaseClient, forcar = false) {
   await db.from("atendimento_integracoes_tokens").upsert({ chave: "sugestoes_leitura", valor: { em: Date.now() }, atualizado_em: new Date().toISOString() });
 
   const desde = new Date(Date.now() - 3 * 24 * 3600_000).toISOString();
-  const { data: pendentes } = await db.from("atendimento_sugestoes").select("*").eq("status", "aguardando").gte("criado_em", desde);
+  const { data: pendentes } = await db.from("atendimento_sugestoes").select("*").in("status", ["aguardando", "respondida"]).gte("criado_em", desde);
   if (!pendentes?.length) return { pendentes: 0 };
 
   const token = await tokenDoNumero(cfg.numero);
@@ -557,22 +557,26 @@ export async function lerAprovacoes(db: SupabaseClient, forcar = false) {
     let alvo: any = null;
     if (novo) {
       const num = numeroDoCodigo(novo[1]);
-      alvo = pendentes.find((s: any) => s.status === "aguardando" && Number(s.codigo) === num);
+      alvo = pendentes.find((s: any) => ["aguardando", "respondida"].includes(s.status) && Number(s.codigo) === num);
       const resto = novo[3].trim().replace(/^\((.*)\)$/s, "$1").trim();
       d = /^sim$/i.test(novo[2]) ? { status: "aprovada" } : resto.length >= 2 ? { status: "corrigida", correcao: resto } : { status: "rejeitada" };
     } else {
       d = decisao(texto);
       if (!d) continue;
       const codigo = texto.match(/#S(\d+)/i)?.[1];
-      alvo = pendentes.find((s: any) => s.status === "aguardando" && ((s.grupo_msg_id && bruto.includes(s.grupo_msg_id)) || (codigo && String(s.codigo) === codigo)));
+      alvo = pendentes.find((s: any) => ["aguardando", "respondida"].includes(s.status) && ((s.grupo_msg_id && bruto.includes(s.grupo_msg_id)) || (codigo && String(s.codigo) === codigo)));
     }
     if (!alvo || !d) continue;
+    const jaRespondida = alvo.status === "respondida";
     alvo.status = d.status;
     const cod = codigoLetras(Number(alvo.codigo));
 
-    let conhecimentoId: string | null = null;
+    let conhecimentoId: string | null = jaRespondida ? alvo.conhecimento_id || null : null;
     const resposta = d.status === "corrigida" ? d.correcao! : d.status === "aprovada" ? alvo.sugestao : null;
-    if (resposta) {
+    if (resposta && conhecimentoId) {
+      // A IA já tinha aprendido com a resposta da atendente: a decisão do grupo prevalece
+      await db.from("atendimento_conhecimento").update({ resposta, status: "aprovada", atualizado_em: new Date().toISOString() }).eq("id", conhecimentoId);
+    } else if (resposta) {
       const { data: k } = await db.from("atendimento_conhecimento").insert({
         assunto: `Aprovada no grupo: ${String(alvo.pergunta || "").slice(0, 60)}`, pergunta: alvo.pergunta, resposta,
         exemplos_mensagem_ids: [], vezes_encontrada: 1, status: "aprovada", modo: "sugerir", atualizado_em: new Date().toISOString(),
@@ -586,7 +590,7 @@ export async function lerAprovacoes(db: SupabaseClient, forcar = false) {
 
     // Formato novo: "sim" e "não (resposta)" também enviam a resposta para a cliente
     let envio = "";
-    if (novo && resposta) {
+    if (novo && resposta && !jaRespondida) {
       try { envio = await enviarParaCliente(db, alvo, resposta); }
       catch (e) { envio = `⚠️ não consegui enviar para a cliente: ${e instanceof Error ? e.message : e}`; }
     }
@@ -596,6 +600,60 @@ export async function lerAprovacoes(db: SupabaseClient, forcar = false) {
     await uaz("/send/text", { token, body: { number: cfg.grupo_jid, text: aviso } }).catch((e) => console.warn("[sugestao] aviso", e instanceof Error ? e.message : e));
   }
   return { pendentes: pendentes.length, decididas };
+}
+
+// Aprendizado com a equipe: sugestão sem decisão no grupo há mais de 24 h e já respondida por uma atendente.
+// A IA tira da resposta humana só o que vale como regra da loja (casos específicos não entram) e fecha como "respondida".
+// Se depois o grupo corrigir ou aprovar, a decisão do grupo substitui o que foi aprendido (lerAprovacoes).
+export async function aprenderComEquipe(db: SupabaseClient, forcar = false) {
+  if (!GEMINI_KEY) return { ignorado: "sem Gemini" };
+  const { data: ctl } = await db.from("atendimento_integracoes_tokens").select("valor").eq("chave", "sugestoes_aprender").maybeSingle();
+  if (!forcar && Date.now() - Number((ctl?.valor as any)?.em || 0) < 10 * 60_000) return { ignorado: "aprendido há pouco" };
+  await db.from("atendimento_integracoes_tokens").upsert({ chave: "sugestoes_aprender", valor: { em: Date.now() }, atualizado_em: new Date().toISOString() });
+
+  const agora = Date.now();
+  const { data: lista } = await db.from("atendimento_sugestoes").select("id, codigo, conversa_id, pergunta, sugestao, criado_em")
+    .eq("status", "aguardando").lt("criado_em", new Date(agora - 24 * 3600_000).toISOString())
+    .gt("criado_em", new Date(agora - 10 * 24 * 3600_000).toISOString()).order("criado_em", { ascending: true }).limit(12);
+  let aprendidas = 0, fechadas = 0;
+  for (const sug of lista || []) {
+    // Respostas da atendente depois da sugestão, até a cliente voltar a escrever
+    const { data: msgs } = await db.from("atendimento_mensagens").select("direcao, texto, tipo, nota_interna, autor_nome, enviada_em")
+      .eq("conversa_id", sug.conversa_id).gt("enviada_em", sug.criado_em).order("enviada_em", { ascending: true }).limit(40);
+    const resp: string[] = [];
+    for (const m of msgs || []) {
+      if (m.direcao === "cliente") { if (resp.length) break; else continue; }
+      if (m.direcao !== "atendente" || m.nota_interna || m.tipo !== "texto" || /^IA/i.test(String(m.autor_nome || ""))) continue;
+      if (m.texto) resp.push(String(m.texto));
+    }
+    if (!resp.length) continue; // ninguém respondeu ainda: tenta de novo depois
+    const respostaHumana = resp.join("\n").slice(0, 1500);
+    let conhecimentoId: string | null = null;
+    try {
+      const out = JSON.parse(await gemini(`Você ajuda a montar a base de conhecimento do atendimento da loja Mania de Mulher (semijoias e moda).
+Abaixo está a mensagem de uma cliente e a resposta que uma atendente humana deu.
+Decida se essa resposta contém uma REGRA ou INFORMAÇÃO DA LOJA que serve para responder outras clientes (ex.: prazos, políticas, promoções, como funciona algo, formas de pagamento, produtos que a loja tem ou não tem).
+Se for só conversa do caso específico (combinar horário, pedir número de pedido, dados de uma cliente, valores de um pedido específico, cumprimentos, "ok", conversa pessoal), responda {"aprender": false}.
+Se servir, responda {"aprender": true, "assunto": "até 6 palavras", "pergunta": "a pergunta típica de cliente", "resposta": "a resposta modelo, no tom carinhoso da loja (pode chamar de amiga), sem dados pessoais nem números de pedido, sem inventar nada que a atendente não disse e sem usar a palavra brinde"}.
+
+Mensagem da cliente: ${String(sug.pergunta || "").slice(0, 800)}
+Resposta da atendente: ${respostaHumana}`, true));
+      if (out?.aprender && out.resposta && out.pergunta) {
+        const { data: k } = await db.from("atendimento_conhecimento").insert({
+          assunto: `Aprendido da equipe: ${String(out.assunto || "").slice(0, 60)}`, pergunta: String(out.pergunta).slice(0, 500),
+          resposta: String(out.resposta).slice(0, 1500), exemplos_mensagem_ids: [], vezes_encontrada: 1,
+          status: "pendente", modo: "sugerir", atualizado_em: new Date().toISOString(),
+        }).select("id").single();
+        conhecimentoId = k?.id || null;
+        if (conhecimentoId) aprendidas++;
+      }
+    } catch (e) { console.warn("[aprender]", sug.codigo, e instanceof Error ? e.message : e); continue; }
+    await db.from("atendimento_sugestoes").update({
+      status: "respondida", resposta_final: respostaHumana, conhecimento_id: conhecimentoId, decidido_em: new Date().toISOString(),
+    }).eq("id", sug.id).eq("status", "aguardando");
+    fechadas++;
+  }
+  return { fechadas, aprendidas };
 }
 
 // Varredura: conversas em que a cliente escreveu há mais de 20 s e menos de 15 min e ainda não têm sugestão.
