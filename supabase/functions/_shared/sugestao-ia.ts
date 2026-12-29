@@ -608,7 +608,7 @@ export async function lerAprovacoes(db: SupabaseClient, forcar = false) {
 export async function aprenderComEquipe(db: SupabaseClient, forcar = false) {
   if (!GEMINI_KEY) return { ignorado: "sem Gemini" };
   const { data: ctl } = await db.from("atendimento_integracoes_tokens").select("valor").eq("chave", "sugestoes_aprender").maybeSingle();
-  if (!forcar && Date.now() - Number((ctl?.valor as any)?.em || 0) < 2 * 60_000) return { ignorado: "aprendido há pouco" };
+  if (!forcar && Date.now() - Number((ctl?.valor as any)?.em || 0) < 90_000) return { ignorado: "aprendido há pouco" };
   await db.from("atendimento_integracoes_tokens").upsert({ chave: "sugestoes_aprender", valor: { em: Date.now() }, atualizado_em: new Date().toISOString() });
 
   const agora = Date.now();
@@ -677,7 +677,7 @@ Resposta da atendente: ${respostaHumana}`, true));
           status: "pendente", modo: "sugerir", atualizado_em: new Date().toISOString(),
         }).select("id").single();
         conhecimentoId = k?.id || null;
-        if (conhecimentoId) aprendidas++;
+        if (conhecimentoId) { aprendidas++; jaSabe.push(`- ${String(out.assunto || "")}: ${String(out.pergunta).slice(0, 90)}`); }
       }
     } catch (e) { console.warn("[aprender]", sug.codigo, e instanceof Error ? e.message : e); continue; }
     await db.from("atendimento_sugestoes").update({
