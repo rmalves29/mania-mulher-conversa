@@ -626,12 +626,27 @@ export async function aprenderComEquipe(db: SupabaseClient, forcar = false) {
       if (m.direcao !== "atendente" || m.nota_interna || m.tipo !== "texto" || /^IA/i.test(String(m.autor_nome || ""))) continue;
       if (m.texto) resp.push(String(m.texto));
     }
+    // Tira mensagens automáticas (saudação do celular, respostas prontas repetidas): só a resposta escrita pela atendente ensina
+    const escritas: string[] = [];
+    for (const t of resp) {
+      if (t.length > 40) {
+        const { count } = await db.from("atendimento_mensagens").select("id", { count: "exact", head: true }).eq("direcao", "atendente").eq("texto", t);
+        if ((count || 0) > 5) continue;
+      }
+      escritas.push(t);
+    }
     if (!resp.length) continue; // ninguém respondeu ainda: tenta de novo depois
-    const respostaHumana = resp.join("\n").slice(0, 1500);
+    if (!escritas.length) {
+      await db.from("atendimento_sugestoes").update({ status: "respondida", resposta_final: resp.join("\n").slice(0, 1500), decidido_em: new Date().toISOString() }).eq("id", sug.id).eq("status", "aguardando");
+      fechadas++;
+      continue;
+    }
+    const respostaHumana = escritas.join("\n").slice(0, 1500);
     let conhecimentoId: string | null = null;
     try {
       const out = JSON.parse(await gemini(`Você ajuda a montar a base de conhecimento do atendimento da loja Mania de Mulher (semijoias e moda).
 Abaixo está a mensagem de uma cliente e a resposta que uma atendente humana deu.
+Nunca aprenda horário de atendimento, prazos de estorno ou valores de atacado: isso já está definido na base.
 Decida se essa resposta contém uma REGRA ou INFORMAÇÃO DA LOJA que serve para responder outras clientes (ex.: prazos, políticas, promoções, como funciona algo, formas de pagamento, produtos que a loja tem ou não tem).
 Se for só conversa do caso específico (combinar horário, pedir número de pedido, dados de uma cliente, valores de um pedido específico, cumprimentos, "ok", conversa pessoal), responda {"aprender": false}.
 Se servir, responda {"aprender": true, "assunto": "até 6 palavras", "pergunta": "a pergunta típica de cliente", "resposta": "a resposta modelo, no tom carinhoso da loja (pode chamar de amiga), sem dados pessoais nem números de pedido, sem inventar nada que a atendente não disse e sem usar a palavra brinde"}.
