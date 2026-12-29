@@ -616,6 +616,8 @@ export async function aprenderComEquipe(db: SupabaseClient, forcar = false) {
     .eq("status", "aguardando").lt("criado_em", new Date(agora - 24 * 3600_000).toISOString())
     .gt("criado_em", new Date(agora - 30 * 24 * 3600_000).toISOString()).order("criado_em", { ascending: true }).limit(15);
   let aprendidas = 0, fechadas = 0;
+  const { data: base } = await db.from("atendimento_conhecimento").select("assunto, pergunta").neq("status", "rejeitada").limit(400);
+  const jaSabe = (base || []).map((k: any) => `- ${String(k.assunto || "").replace(/^(Aprendido da equipe|Aprovada no grupo): /, "")}: ${String(k.pergunta || "").slice(0, 90)}`);
   for (const sug of lista || []) {
     // Respostas da atendente depois da sugestão, até a cliente voltar a escrever
     const { data: msgs } = await db.from("atendimento_mensagens").select("direcao, texto, tipo, nota_interna, autor_nome, enviada_em")
@@ -653,8 +655,16 @@ export async function aprenderComEquipe(db: SupabaseClient, forcar = false) {
     try {
       const out = JSON.parse(await gemini(`Você ajuda a montar a base de conhecimento do atendimento da loja Mania de Mulher (semijoias e moda).
 Abaixo está a mensagem de uma cliente e a resposta que uma atendente humana deu.
-Nunca aprenda horário de atendimento, prazos de estorno ou valores de atacado: isso já está definido na base.
-Decida se essa resposta contém uma REGRA ou INFORMAÇÃO DA LOJA que serve para responder outras clientes (ex.: prazos, políticas, promoções, como funciona algo, formas de pagamento, produtos que a loja tem ou não tem).
+NÃO aprenda (responda {"aprender": false}) quando:
+- o assunto já está na base abaixo (mesmo com outras palavras);
+- for preço, estoque, cor disponível, tamanho ou detalhe de UMA peça específica (isso muda e a IA consulta o site);
+- prometer data de postagem ou entrega ("postado esta semana", "chega amanhã");
+- for horário de atendimento, prazo de estorno ou valores de atacado (já definidos).
+
+O QUE A BASE JÁ SABE:
+${jaSabe.join("\n").slice(0, 12000)}
+
+Decida se essa resposta contém uma REGRA ou POLÍTICA DA LOJA nova, que serve para responder outras clientes (ex.: políticas, como funciona a troca, promoções, formas de pagamento, tipos de produto que a loja trabalha ou não trabalha).
 Se for só conversa do caso específico (combinar horário, pedir número de pedido, dados de uma cliente, valores de um pedido específico, cumprimentos, "ok", conversa pessoal), responda {"aprender": false}.
 Se servir, responda {"aprender": true, "assunto": "até 6 palavras", "pergunta": "a pergunta típica de cliente", "resposta": "a resposta modelo, no tom carinhoso da loja (pode chamar de amiga), sem dados pessoais nem números de pedido, sem inventar nada que a atendente não disse e sem usar a palavra brinde"}.
 
