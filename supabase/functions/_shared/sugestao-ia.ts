@@ -614,7 +614,7 @@ export async function aprenderComEquipe(db: SupabaseClient, forcar = false) {
   const agora = Date.now();
   const { data: lista } = await db.from("atendimento_sugestoes").select("id, codigo, conversa_id, pergunta, sugestao, criado_em")
     .eq("status", "aguardando").lt("criado_em", new Date(agora - 24 * 3600_000).toISOString())
-    .gt("criado_em", new Date(agora - 30 * 24 * 3600_000).toISOString()).order("criado_em", { ascending: true }).limit(15);
+    .gt("criado_em", new Date(agora - 30 * 24 * 3600_000).toISOString()).order("criado_em", { ascending: true }).limit(25);
   let aprendidas = 0, fechadas = 0;
   for (const sug of lista || []) {
     // Respostas da atendente depois da sugestão, até a cliente voltar a escrever
@@ -635,7 +635,14 @@ export async function aprenderComEquipe(db: SupabaseClient, forcar = false) {
       }
       escritas.push(t);
     }
-    if (!resp.length) continue; // ninguém respondeu ainda: tenta de novo depois
+    if (!resp.length) {
+      // Ninguém respondeu: espera até 48 h; depois fecha sem aprender, para não travar a fila
+      if (agora - new Date(sug.criado_em).getTime() > 48 * 3600_000) {
+        await db.from("atendimento_sugestoes").update({ status: "respondida", decidido_em: new Date().toISOString() }).eq("id", sug.id).eq("status", "aguardando");
+        fechadas++;
+      }
+      continue;
+    }
     if (!escritas.length) {
       await db.from("atendimento_sugestoes").update({ status: "respondida", resposta_final: resp.join("\n").slice(0, 1500), decidido_em: new Date().toISOString() }).eq("id", sug.id).eq("status", "aguardando");
       fechadas++;
