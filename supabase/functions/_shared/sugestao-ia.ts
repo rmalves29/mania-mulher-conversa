@@ -608,13 +608,13 @@ export async function lerAprovacoes(db: SupabaseClient, forcar = false) {
 export async function aprenderComEquipe(db: SupabaseClient, forcar = false) {
   if (!GEMINI_KEY) return { ignorado: "sem Gemini" };
   const { data: ctl } = await db.from("atendimento_integracoes_tokens").select("valor").eq("chave", "sugestoes_aprender").maybeSingle();
-  if (!forcar && Date.now() - Number((ctl?.valor as any)?.em || 0) < 10 * 60_000) return { ignorado: "aprendido há pouco" };
+  if (!forcar && Date.now() - Number((ctl?.valor as any)?.em || 0) < 2 * 60_000) return { ignorado: "aprendido há pouco" };
   await db.from("atendimento_integracoes_tokens").upsert({ chave: "sugestoes_aprender", valor: { em: Date.now() }, atualizado_em: new Date().toISOString() });
 
   const agora = Date.now();
   const { data: lista } = await db.from("atendimento_sugestoes").select("id, codigo, conversa_id, pergunta, sugestao, criado_em")
     .eq("status", "aguardando").lt("criado_em", new Date(agora - 24 * 3600_000).toISOString())
-    .gt("criado_em", new Date(agora - 10 * 24 * 3600_000).toISOString()).order("criado_em", { ascending: true }).limit(12);
+    .gt("criado_em", new Date(agora - 30 * 24 * 3600_000).toISOString()).order("criado_em", { ascending: true }).limit(15);
   let aprendidas = 0, fechadas = 0;
   for (const sug of lista || []) {
     // Respostas da atendente depois da sugestão, até a cliente voltar a escrever
