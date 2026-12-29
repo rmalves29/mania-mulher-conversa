@@ -10,6 +10,8 @@ const resposta = (body: unknown = { ok: true }) => new Response(JSON.stringify(b
 
 Deno.serve(async (req) => {
   try {
+    // Agendamento do banco: só roda o aprendizado com a equipe (tem trava interna de 2 min, não grava nada além da base)
+    if (new URL(req.url).searchParams.get("acao") === "aprender") return resposta(await aprenderComEquipe(db));
     const p = await req.json().catch(() => ({}));
     const token = p?.token || p?.instance?.token || req.headers.get("token");
     if (!token) return resposta({ ignorado: "sem token" });
