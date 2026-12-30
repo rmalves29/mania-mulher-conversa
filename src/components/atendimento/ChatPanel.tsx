@@ -285,7 +285,7 @@ function Bolha({ m, anterior, atendentes }: { m: Mensagem; anterior: Mensagem[];
   }
   return (
     <div className={cn("flex flex-col", saida ? "items-end" : "items-start")}>
-      <div className={cn("max-w-[70%] rounded-lg px-3 py-1.5 text-sm shadow-xs", saida ? "rounded-tr-none bg-bubble-out" : "rounded-tl-none bg-bubble-in")}>
+      <div className={cn("max-w-[70%] rounded-2xl px-3.5 py-2 text-sm shadow-[0_1px_2px_rgba(15,42,32,0.07)]", saida ? "rounded-tr-md bg-bubble-out" : "rounded-tl-md bg-bubble-in")}>
         {m.direcao === "ia" && <div className="mb-0.5 flex items-center gap-1 text-[11px] font-semibold text-info"><Sparkles className="size-3" />Resposta automática da IA</div>}
         {saida && autor && m.direcao === "atendente" && <div className="mb-0.5 text-[11px] font-semibold text-primary">{autor.nome}</div>}
         {!saida && m.autor_nome && <div className="mb-0.5 text-[11px] font-semibold text-emerald-700">~{m.autor_nome}</div>}

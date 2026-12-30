@@ -58,7 +58,7 @@ export function ConversationList({ lista, filtro, onFiltro, selecionada, onSelec
         <div className="relative">
           <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar nome, telefone, @, pedido ou mensagem"
-            className="h-9 w-full rounded-lg bg-muted pl-9 pr-8 text-sm outline-hidden focus:ring-2 focus:ring-ring/40" />
+            className="h-10 w-full rounded-xl bg-muted pl-9 pr-8 text-sm outline-hidden focus:ring-2 focus:ring-ring/40" />
           {q && <button onClick={() => setQ("")} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground" aria-label="Limpar busca"><X className="size-4" /></button>}
         </div>
         {q.trim().length < 2 && (
@@ -66,7 +66,7 @@ export function ConversationList({ lista, filtro, onFiltro, selecionada, onSelec
             {FILTROS.map((f) => (
               <button key={f.id} onClick={() => onFiltro(f.id)}
                 className={cn("rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
-                  filtro === f.id ? "border-primary bg-primary text-primary-foreground" : "bg-card text-foreground/80 hover:bg-muted",
+                  filtro === f.id ? "border-transparent bg-emerald-500 text-white shadow-sm" : "border-transparent bg-muted text-foreground/75 hover:bg-accent",
                   f.id === "alerta" && filtro !== f.id && contar("alerta") > 0 && "border-destructive/40 text-destructive")}>
                 {f.nome} <span className="opacity-70">{contar(f.id)}</span>
               </button>
@@ -109,7 +109,7 @@ function Item({ r, ativo, onClick, termo }: { r: ConversaResumo; ativo: boolean;
   const alerta = r.conversa.status !== "finalizado" && min >= r.alertaHoras * 60;
   const naoLida = !r.conversa.grupo && r.conversa.ultima_mensagem_direcao === "cliente" && r.conversa.status !== "finalizado";
   return (
-    <button onClick={onClick} className={cn("flex w-full gap-3 border-b px-3 py-2.5 text-left transition-colors", ativo ? "bg-accent" : "hover:bg-muted")}>
+    <button onClick={onClick} className={cn("mx-2 my-0.5 flex w-[calc(100%-1rem)] gap-3 rounded-xl px-3 py-2.5 text-left transition-colors", ativo ? "bg-accent shadow-[inset_3px_0_0_var(--color-ring)]" : "hover:bg-muted")}>
       <Foto nome={r.contato.nome} url={r.contato.foto_url} canal={r.conexao.canal} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
@@ -127,9 +127,9 @@ function Item({ r, ativo, onClick, termo }: { r: ConversaResumo; ativo: boolean;
           </div>
         )}
         <div className="mt-1 flex flex-wrap items-center gap-1">
-          {r.conversa.transferida_em && !r.conversa.grupo && <span className="inline-flex items-center rounded-full bg-emerald-600 px-1.5 py-px text-[10px] font-semibold text-white">Transferida</span>}
+          {r.conversa.transferida_em && !r.conversa.grupo && <span className="inline-flex items-center rounded-full bg-success-soft px-2 py-px text-[10px] font-semibold text-success">Transferida</span>}
           {alerta && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-destructive px-1.5 py-px text-[10px] font-semibold text-destructive-foreground">
+            <span className="inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-px text-[10px] font-semibold text-destructive">
               <AlertTriangle className="size-3" />{Math.floor(min / 60)}h sem resposta
             </span>
           )}

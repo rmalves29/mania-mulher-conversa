@@ -58,7 +58,7 @@ export function ClientPanel({ d, marcacoes, autorId }: { d: Detalhe; marcacoes: 
         {d.shopifyErro && <p className="rounded-md bg-destructive/10 px-2 py-1.5 text-[11px] text-destructive">Shopify não respondeu: {d.shopifyErro}</p>}
         <div className="grid grid-cols-3 gap-2">
           {[["Pedidos", String(s?.pedidos_total ?? 0)], ["Total gasto", brl(s?.total_gasto ?? 0)], ["Ticket médio", brl(ticket)]].map(([k, v]) => (
-            <div key={k} className="rounded-lg border bg-background/50 p-2 text-center">
+            <div key={k} className="rounded-xl bg-muted p-2.5 text-center">
               <div className="text-[10px] uppercase tracking-wide text-muted-foreground">{k}</div>
               <div className="text-sm font-semibold">{v}</div>
             </div>
