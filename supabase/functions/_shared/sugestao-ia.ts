@@ -815,7 +815,7 @@ export async function aprenderDoHistorico(db: SupabaseClient, porRodada = 6) {
 
   const { data: convs } = await db.from("atendimento_conversas").select("id").is("kb_lida_em", null).neq("grupo", true)
     .order("ultima_mensagem_em", { ascending: false, nullsFirst: false }).limit(porRodada);
-  if (!convs?.length) return { lidas: 0, aprendidas: 0, fim: true };
+  if (!convs?.length) return { lidas: 0, aprendidas: 0, fim: true, combinacoes: await aprenderCombinacoes(db) };
   const { data: base } = await db.from("atendimento_conhecimento").select("assunto, pergunta").neq("status", "rejeitada").limit(500);
   const jaSabe = (base || []).map((k: any) => `- ${String(k.assunto || "").replace(/^(Aprendido da equipe|Aprendido das conversas|Aprovada no grupo): /, "")}: ${String(k.pergunta || "").slice(0, 80)}`);
   let lidas = 0, aprendidas = 0;
@@ -856,9 +856,55 @@ ${linhas.join("\n").slice(-12000)}`, true));
           }).select("id").single();
           if (k?.id) { aprendidas++; jaSabe.push(`- ${String(r.assunto || "")}: ${String(r.pergunta).slice(0, 80)}`); }
         }
-      } catch (e) { console.warn("[historico]", c.id, e instanceof Error ? e.message : e); continue; }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        console.warn("[historico]", c.id, msg);
+        if (/429|quota/i.test(msg)) return { lidas, aprendidas, parou: "cota" };
+        continue;
+      }
     }
     await db.from("atendimento_conversas").update({ kb_lida_em: new Date().toISOString() }).eq("id", c.id);
+    lidas++;
+  }
+  // Em cada rodada lê também combinações (foto da equipe) de algumas conversas
+  const combinacoes = await aprenderCombinacoes(db, 2).catch((e) => ({ erro: e instanceof Error ? e.message : String(e) }));
+  return { lidas, aprendidas, combinacoes };
+}
+
+// Combinações no histórico: em cada conversa antiga, acha "cliente pediu peça para um look" seguido de fotos da equipe
+// (até 2 h depois), reconhece os produtos no catálogo e guarda a indicação como pendente.
+const RE_COMBINACAO = /combin|vestido|look|usar com|madrinha|formatura|casamento|qual (cor|peca|colar|brinco)/;
+export async function aprenderCombinacoes(db: SupabaseClient, porRodada = 3) {
+  const { data: convs } = await db.from("atendimento_conversas").select("id").is("kb_comb_lida_em", null).neq("grupo", true)
+    .order("ultima_mensagem_em", { ascending: false, nullsFirst: false }).limit(porRodada);
+  let lidas = 0, aprendidas = 0;
+  for (const c of convs || []) {
+    const { data: msgs } = await db.from("atendimento_mensagens").select("id, id_externo, conversa_id, midia_url, direcao, texto, tipo, nota_interna, enviada_em")
+      .eq("conversa_id", c.id).eq("nota_interna", false).order("enviada_em", { ascending: true }).limit(600);
+    const lista = msgs || [];
+    for (let i = 0; i < lista.length; i++) {
+      const m = lista[i];
+      if (m.direcao !== "cliente" || m.tipo !== "texto" || !RE_COMBINACAO.test(semAcento(String(m.texto || "")))) continue;
+      const limite = new Date(m.enviada_em).getTime() + 2 * 3600_000;
+      const fotos = lista.slice(i + 1).filter((f: any) => f.direcao === "atendente" && f.tipo === "imagem" && new Date(f.enviada_em).getTime() <= limite).slice(0, 3);
+      if (!fotos.length) continue;
+      try {
+        const achados = await produtosDasFotos(db, fotos);
+        if (!achados.length) continue;
+        const contexto = String(m.texto).replace(/\s+/g, " ").slice(0, 300);
+        const { data: k } = await db.from("atendimento_conhecimento").insert({
+          assunto: `Combinação indicada pela equipe: ${contexto.slice(0, 50)}`, pergunta: contexto,
+          resposta: `Para esse look, a equipe indicou: ${achados.map((p) => `${p.nome} (${p.url})`).join("; ")}.`,
+          exemplos_mensagem_ids: [m.id], vezes_encontrada: 1, status: "pendente", modo: "sugerir", atualizado_em: new Date().toISOString(),
+        }).select("id").single();
+        if (k?.id) aprendidas++;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        console.warn("[combinacoes]", c.id, msg);
+        if (/429|quota/i.test(msg)) return { lidas, aprendidas, parou: "cota" }; // não marca: tenta de novo depois
+      }
+    }
+    await db.from("atendimento_conversas").update({ kb_comb_lida_em: new Date().toISOString() }).eq("id", c.id);
     lidas++;
   }
   return { lidas, aprendidas };
