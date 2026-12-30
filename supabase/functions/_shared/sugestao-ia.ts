@@ -79,16 +79,46 @@ async function configuracao(db: SupabaseClient) {
   return (data?.valor as any) || null;
 }
 
+// Reserva: quando a cota do Gemini acaba, as chamadas de texto vão para a Groq (precisa do segredo GROQ_API_KEY).
+const GROQ_KEY = Deno.env.get("GROQ_API_KEY") || "";
+const GROQ_MODELO = Deno.env.get("GROQ_MODELO") || "llama-3.3-70b-versatile";
+let geminiEsgotadoAte = 0; // depois de um "quota exceeded", evita bater no Gemini por 30 min (por instância)
+
 async function gemini(prompt: string, comoJson = false): Promise<string> {
+  if (GROQ_KEY && Date.now() < geminiEsgotadoAte) return await groqUmaVez(prompt, comoJson);
   // Tenta de novo quando o Gemini está sobrecarregado (503) ou no limite por minuto (429)
   for (let tentativa = 0; ; tentativa++) {
     try { return await geminiUmaVez(prompt, comoJson); }
     catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      if (tentativa >= 2 || !/Gemini (503|429|500)/.test(msg)) throw e;
+      // Cota do dia acabou: passa direto para a reserva
+      if (/Gemini 429/.test(msg) && /quota/i.test(msg) && GROQ_KEY) {
+        geminiEsgotadoAte = Date.now() + 30 * 60_000;
+        console.warn("[ia] cota do Gemini esgotada, usando a Groq");
+        return await groqUmaVez(prompt, comoJson);
+      }
+      if (tentativa >= 2 || !/Gemini (503|429|500)/.test(msg)) {
+        if (GROQ_KEY && /Gemini (503|429|500)/.test(msg)) return await groqUmaVez(prompt, comoJson);
+        throw e;
+      }
       await new Promise((r) => setTimeout(r, tentativa === 0 ? 4000 : 10000));
     }
   }
+}
+
+async function groqUmaVez(prompt: string, comoJson: boolean): Promise<string> {
+  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${GROQ_KEY}` },
+    body: JSON.stringify({
+      model: GROQ_MODELO, temperature: 0.4, max_tokens: 1000,
+      messages: [{ role: "user", content: comoJson ? `${prompt}\n\nResponda apenas com um objeto JSON válido.` : prompt }],
+      ...(comoJson ? { response_format: { type: "json_object" } } : {}),
+    }),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`Groq ${res.status}: ${JSON.stringify(j).slice(0, 200)}`);
+  return String(j?.choices?.[0]?.message?.content || "").trim();
 }
 
 async function geminiPartes(partes: unknown[]): Promise<string> {
