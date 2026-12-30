@@ -165,12 +165,13 @@ async function montarResumos(registros: ConversaJoin[]): Promise<ConversaResumo[
   });
 }
 
-export async function listConversas(opts: { conexaoId?: string } = {}) {
+export async function listConversas(opts: { conexaoId?: string; canal?: "whatsapp" | "instagram" } = {}) {
   // Não filtramos por atendente no navegador: a RLS já libera as próprias conversas e as sem dono.
   let consulta = supabase.from("atendimento_conversas").select(`
     *, contato:atendimento_contatos!inner(*), conexao:atendimento_conexoes!inner(*), atendente:atendimento_atendentes(*)
   `).order("ultima_mensagem_em", { ascending: false, nullsFirst: false }).limit(1000);
   if (opts.conexaoId) consulta = consulta.eq("conexao_id", opts.conexaoId);
+  else if (opts.canal) consulta = consulta.eq("conexao.canal", opts.canal);
   return montarResumos(await linhas(consulta) as ConversaJoin[]);
 }
 

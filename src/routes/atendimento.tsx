@@ -35,7 +35,9 @@ function Atendimento({ user }: { user: Atendente }) {
   const { c, f, n } = Route.useSearch();
   const navigate = Route.useNavigate();
   const admin = user.papel === "admin";
-  const conexaoId = n === "todos" ? undefined : n;
+  // "todos" = WhatsApp + Instagram; "whatsapp"/"instagram" = todos os números daquele canal; senão, um número só
+  const canal = n === "whatsapp" || n === "instagram" ? n : undefined;
+  const conexaoId = n === "todos" || canal ? undefined : n;
   useAtendimentoRealtime();
   const { data: conexoes = [] } = useQuery({ queryKey: ["conexoes"], queryFn: listConexoes });
   const { data: atendentes = [] } = useQuery({ queryKey: ["atendentes"], queryFn: listAtendentes });
@@ -43,8 +45,8 @@ function Atendimento({ user }: { user: Atendente }) {
   const { data: respostas = [] } = useQuery({ queryKey: ["respostas"], queryFn: listRespostasRapidas });
   const { data: kpis } = useQuery({ queryKey: ["kpis"], queryFn: kpisDoDia, enabled: admin });
   const { data: lista = [], isLoading: carregandoLista, error: erroLista } = useQuery({
-    queryKey: ["conversas", user.id, conexaoId ?? "todos"],
-    queryFn: () => listConversas({ ...(conexaoId ? { conexaoId } : {}) }),
+    queryKey: ["conversas", user.id, n],
+    queryFn: () => listConversas({ ...(conexaoId ? { conexaoId } : {}), ...(canal ? { canal } : {}) }),
   });
   const { data: detalhe, isLoading: carregandoDetalhe, error: erroDetalhe } = useQuery({ queryKey: ["conversa", c], queryFn: () => getConversa(c ?? ""), enabled: !!c });
   const instagram = conexoes.find((x) => x.canal === "instagram");
@@ -54,8 +56,13 @@ function Atendimento({ user }: { user: Atendente }) {
       <AppHeader>
         <select value={n} onChange={(e) => void navigate({ search: (p) => ({ ...p, n: e.target.value }) })}
           className="h-8 rounded-md border-0 bg-primary-foreground/10 px-2 text-sm text-primary-foreground outline-hidden [&>option]:text-foreground">
-          <option value="todos">Todos os números</option>
-          {conexoes.map((x) => <option key={x.id} value={x.id}>{x.nome} · {x.identificador}</option>)}
+          <option value="todos">Todas as mensagens (WhatsApp + Instagram)</option>
+          <option value="whatsapp">Só WhatsApp (todos os números)</option>
+          <option value="instagram">Só Instagram</option>
+          <optgroup label="Por número">
+            {conexoes.filter((x) => x.canal === "whatsapp").map((x) => <option key={x.id} value={x.id}>WhatsApp {x.nome} · {x.identificador}</option>)}
+            {conexoes.filter((x) => x.canal !== "whatsapp").map((x) => <option key={x.id} value={x.id}>Instagram {x.identificador}</option>)}
+          </optgroup>
         </select>
         {instagram && (
           <span className="flex items-center gap-1.5 text-xs text-primary-foreground/80">
