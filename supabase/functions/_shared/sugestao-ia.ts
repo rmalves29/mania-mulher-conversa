@@ -663,6 +663,44 @@ export async function lerAprovacoes(db: SupabaseClient, forcar = false) {
   return { pendentes: pendentes.length, decididas };
 }
 
+// Reconhece, nas fotos que a atendente mandou, quais produtos da loja são (compara com as fotos do catálogo da Shopify).
+async function base64DaUrl(url: string): Promise<{ mime: string; data: string } | null> {
+  const r = await fetch(url); if (!r.ok) return null;
+  const b = new Uint8Array(await r.arrayBuffer()); if (b.length > 4 * 1024 * 1024) return null;
+  let bin = ""; for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return { mime: r.headers.get("content-type") || "image/jpeg", data: btoa(bin) };
+}
+async function produtosDasFotos(db: SupabaseClient, fotos: any[]): Promise<ProdutoShopify[]> {
+  const achados: ProdutoShopify[] = [];
+  for (const m of fotos) {
+    let caminho = m.midia_url as string | null;
+    if (!caminho) caminho = await baixarMidia(db, m);
+    if (!caminho) continue;
+    const { data: arq } = await db.storage.from(BUCKET).download(caminho);
+    if (!arq) continue;
+    const bytes = new Uint8Array(await arq.arrayBuffer()); if (bytes.length > 6 * 1024 * 1024) continue;
+    let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    const foto = { inline_data: { mime_type: arq.type || "image/jpeg", data: btoa(bin) } };
+    // 1) o que é a peça, em palavras que costumam estar no nome dos produtos da loja
+    const desc = JSON.parse((await geminiPartes([{ text: 'Foto de semijoia/acessório de uma loja. Responda só JSON {"tipo": "kit|colar|brinco|pulseira|anel|conjunto|outro", "cor": "cor principal das pedras ou do acabamento, uma palavra", "busca": ["até 3 buscas curtas, ex.: kit nude, colar marsala"]}' }, foto])).replace(/^```(?:json)?|```$/g, "").trim() || "{}");
+    const candidatos: ProdutoShopify[] = [];
+    for (const termo of (Array.isArray(desc?.busca) ? desc.busca : []).slice(0, 3)) {
+      for (const p of await buscarProdutos(db, String(termo), 4)) if (p.imagemGrande && !candidatos.some((c) => c.url === p.url)) candidatos.push(p);
+      if (candidatos.length >= 6) break;
+    }
+    if (!candidatos.length) continue;
+    // 2) compara a foto da atendente com as fotos do catálogo e só aceita quando for claramente o mesmo produto
+    const imgs = (await Promise.all(candidatos.slice(0, 6).map((c) => base64DaUrl(c.imagemGrande!)))) ;
+    const partes: unknown[] = [{ text: `A PRIMEIRA imagem é a foto que a atendente mandou. As seguintes são produtos do catálogo, na ordem: ${candidatos.slice(0, 6).map((c, i) => `${i + 1}) ${c.nome}`).join("; ")}. Qual é EXATAMENTE o mesmo produto da primeira foto? Responda só JSON {"numero": N} ou {"numero": 0} se nenhum for claramente o mesmo.` }, foto];
+    imgs.forEach((im) => { if (im) partes.push({ inline_data: { mime_type: im.mime, data: im.data } }); });
+    const esc = JSON.parse((await geminiPartes(partes)).replace(/^```(?:json)?|```$/g, "").trim() || "{}");
+    const n = Number(esc?.numero || 0);
+    const escolhido = n > 0 ? candidatos[n - 1] : undefined;
+    if (escolhido && !achados.some((a) => a.url === escolhido.url)) achados.push(escolhido);
+  }
+  return achados;
+}
+
 // Aprendizado com a equipe: sugestão sem decisão no grupo há mais de 24 h e já respondida por uma atendente.
 // A IA tira da resposta humana só o que vale como regra da loja (casos específicos não entram) e fecha como "respondida".
 // Se depois o grupo corrigir ou aprovar, a decisão do grupo substitui o que foi aprendido (lerAprovacoes).
@@ -681,13 +719,31 @@ export async function aprenderComEquipe(db: SupabaseClient, forcar = false) {
   const jaSabe = (base || []).map((k: any) => `- ${String(k.assunto || "").replace(/^(Aprendido da equipe|Aprovada no grupo): /, "")}: ${String(k.pergunta || "").slice(0, 90)}`);
   for (const sug of lista || []) {
     // Respostas da atendente depois da sugestão, até a cliente voltar a escrever
-    const { data: msgs } = await db.from("atendimento_mensagens").select("direcao, texto, tipo, nota_interna, autor_nome, enviada_em")
+    const { data: msgs } = await db.from("atendimento_mensagens").select("id, id_externo, conversa_id, midia_url, direcao, texto, tipo, nota_interna, autor_nome, enviada_em")
       .eq("conversa_id", sug.conversa_id).gt("enviada_em", sug.criado_em).order("enviada_em", { ascending: true }).limit(40);
     const resp: string[] = [];
+    const fotos: any[] = [];
     for (const m of msgs || []) {
-      if (m.direcao === "cliente") { if (resp.length) break; else continue; }
-      if (m.direcao !== "atendente" || m.nota_interna || m.tipo !== "texto" || /^IA/i.test(String(m.autor_nome || ""))) continue;
+      if (m.direcao === "cliente") { if (resp.length || fotos.length) break; else continue; }
+      if (m.direcao !== "atendente" || m.nota_interna || /^IA/i.test(String(m.autor_nome || ""))) continue;
+      if (m.tipo === "imagem") { fotos.push(m); continue; }
+      if (m.tipo !== "texto") continue;
       if (m.texto) resp.push(String(m.texto));
+    }
+    // Combinação: a cliente pediu sugestão de peça para um look e a atendente mandou fotos de produtos
+    if (fotos.length && /combin|vestido|look|roupa|usar com|qual (cor|peca|colar|brinco)|acessorio|festa|casamento|formatura|madrinha/.test(semAcento(String(sug.pergunta || "")))) {
+      try {
+        const achados = await produtosDasFotos(db, fotos.slice(0, 3));
+        if (achados.length) {
+          const contexto = String(sug.pergunta || "").replace(/\s+/g, " ").slice(0, 300);
+          const { data: k } = await db.from("atendimento_conhecimento").insert({
+            assunto: `Combinação indicada pela equipe: ${contexto.slice(0, 50)}`, pergunta: contexto,
+            resposta: `Para esse look, a equipe indicou: ${achados.map((p) => `${p.nome} (${p.url})`).join("; ")}.`,
+            exemplos_mensagem_ids: [], vezes_encontrada: 1, status: "pendente", modo: "sugerir", atualizado_em: new Date().toISOString(),
+          }).select("id").single();
+          if (k?.id) { aprendidas++; if (!resp.length) { await db.from("atendimento_sugestoes").update({ status: "respondida", resposta_final: `[fotos] ${achados.map((p) => p.nome).join(", ")}`, conhecimento_id: k.id, decidido_em: new Date().toISOString() }).eq("id", sug.id).eq("status", "aguardando"); fechadas++; continue; } }
+        }
+      } catch (e) { console.warn("[aprender] fotos", sug.codigo, e instanceof Error ? e.message : e); }
     }
     // Tira mensagens automáticas (saudação do celular, respostas prontas repetidas): só a resposta escrita pela atendente ensina
     const escritas: string[] = [];
