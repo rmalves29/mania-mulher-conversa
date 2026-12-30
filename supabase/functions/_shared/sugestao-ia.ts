@@ -92,21 +92,31 @@ const GROQ_KEY = Deno.env.get("GROQ_API_KEY") || "";
 const GROQ_MODELO = Deno.env.get("GROQ_MODELO") || "llama-3.3-70b-versatile";
 let geminiEsgotadoAte = 0; // depois de um "quota exceeded", evita bater no Gemini por 30 min (por instância)
 
+let groqEsgotadoAte = 0;
 async function gemini(prompt: string, comoJson = false): Promise<string> {
-  if (GROQ_KEY && Date.now() < geminiEsgotadoAte) return await groqUmaVez(prompt, comoJson);
+  // Texto vai primeiro para a Groq (fotos e áudios continuam no Gemini, em geminiPartes).
+  // Se a Groq falhar ou bater o limite, cai no Gemini (chave 1, chave 2).
+  if (GROQ_KEY && Date.now() >= groqEsgotadoAte) {
+    try { return await groqUmaVez(prompt, comoJson); }
+    catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/Groq 429/.test(msg)) groqEsgotadoAte = Date.now() + 10 * 60_000;
+      console.warn("[ia] Groq falhou, usando o Gemini:", msg.slice(0, 160));
+    }
+  }
   // Tenta de novo quando o Gemini está sobrecarregado (503) ou no limite por minuto (429)
   for (let tentativa = 0; ; tentativa++) {
     try { return await geminiUmaVez(prompt, comoJson); }
     catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       // Cota do dia acabou: passa direto para a reserva
-      if (/Gemini 429/.test(msg) && /quota/i.test(msg) && GROQ_KEY) {
+      if (/Gemini 429/.test(msg) && /quota/i.test(msg) && GROQ_KEY && Date.now() >= groqEsgotadoAte) {
         geminiEsgotadoAte = Date.now() + 30 * 60_000;
         console.warn("[ia] cota do Gemini esgotada, usando a Groq");
         return await groqUmaVez(prompt, comoJson);
       }
       if (tentativa >= 2 || !/Gemini (503|429|500)/.test(msg)) {
-        if (GROQ_KEY && /Gemini (503|429|500)/.test(msg)) return await groqUmaVez(prompt, comoJson);
+        if (GROQ_KEY && Date.now() >= groqEsgotadoAte && /Gemini (503|429|500)/.test(msg)) return await groqUmaVez(prompt, comoJson);
         throw e;
       }
       await new Promise((r) => setTimeout(r, tentativa === 0 ? 4000 : 10000));
