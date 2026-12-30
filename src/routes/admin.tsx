@@ -40,9 +40,9 @@ const DIAS = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sáb
 
 function Admin() {
   const { data, isLoading, error } = useQuery({ queryKey: ["admin"], queryFn: getAdmin });
-  if (!data) return <div className="min-h-screen bg-background"><AppHeader /><main className="p-6">{error ? <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">{error.message}</p> : <p className="text-sm text-muted-foreground">{isLoading ? "Carregando configurações..." : "Nenhuma configuração encontrada."}</p>}</main></div>;
+  if (!data) return <div className="min-h-screen bg-background pl-16"><AppHeader /><main className="p-6">{error ? <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">{error.message}</p> : <p className="text-sm text-muted-foreground">{isLoading ? "Carregando configurações..." : "Nenhuma configuração encontrada."}</p>}</main></div>;
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen bg-background pl-16">
       <AppHeader />
       <main className="mx-auto max-w-[1400px] p-6">
         <h1 className="mb-5 text-xl font-semibold">Administração</h1>

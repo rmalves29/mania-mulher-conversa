@@ -52,10 +52,10 @@ function Atendimento({ user }: { user: Atendente }) {
   const instagram = conexoes.find((x) => x.canal === "instagram");
 
   return (
-    <div className="flex h-screen flex-col bg-background">
+    <div className="flex h-screen flex-col bg-background pl-16">
       <AppHeader>
         <select value={n} onChange={(e) => void navigate({ search: (p) => ({ ...p, n: e.target.value }) })}
-          className="h-8 rounded-md border-0 bg-primary-foreground/10 px-2 text-sm text-primary-foreground outline-hidden [&>option]:text-foreground">
+          className="h-9 rounded-xl border bg-muted px-3 text-sm text-foreground outline-hidden focus:ring-2 focus:ring-ring/40">
           <option value="todos">Todas as mensagens (WhatsApp + Instagram)</option>
           <option value="whatsapp">Só WhatsApp (todos os números)</option>
           <option value="instagram">Só Instagram</option>
@@ -65,16 +65,16 @@ function Atendimento({ user }: { user: Atendente }) {
           </optgroup>
         </select>
         {instagram && (
-          <span className="flex items-center gap-1.5 text-xs text-primary-foreground/80">
+          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <span className={instagram.status === "conectado" ? "size-2 rounded-full bg-success" : "size-2 rounded-full bg-destructive"} />
             Instagram {instagram.status === "conectado" ? "conectado" : "desconectado"}
           </span>
         )}
         {admin && kpis && (
-          <div className="hidden items-center gap-4 border-l border-primary-foreground/20 pl-4 xl:flex">
+          <div className="hidden items-center gap-4 border-l pl-4 xl:flex">
             {[["Tempo médio resp.", `${kpis.tempoMedioResposta} min`], ["Em horário comercial", `${kpis.mediaHorarioComercial} min`], ["Novas hoje", kpis.novasHoje], ["Respondidas", kpis.respondidas], ["Sem resposta", kpis.semResposta]].map(([k, v]) => (
               <div key={k} className="leading-tight">
-                <div className="text-[10px] text-primary-foreground/65">{k}</div>
+                <div className="text-[10px] text-muted-foreground">{k}</div>
                 <div className="text-sm font-semibold">{v}</div>
               </div>
             ))}

@@ -51,7 +51,7 @@ function Relatorio() {
 
   const sel = "h-9 rounded-md border bg-card px-2 text-sm";
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen bg-background pl-16">
       <AppHeader />
       <main className="mx-auto max-w-[1400px] space-y-5 p-6">
         <div className="flex flex-wrap items-center gap-3">
