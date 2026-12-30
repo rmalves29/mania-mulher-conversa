@@ -13,6 +13,14 @@ import { faqAutomatica } from "./faq-automatica.ts";
 const UAZ_URL = (Deno.env.get("UAZAPI_URL") || "").replace(/\/+$/, "");
 const UAZ_ADMIN = Deno.env.get("UAZAPI_ADMIN_TOKEN") || "";
 const GEMINI_KEY = Deno.env.get("GEMINI_API_KEY") || "";
+// Segunda chave do Gemini (opcional): usada quando a primeira estoura a cota do dia
+const GEMINI_KEY_2 = Deno.env.get("GEMINI_API_KEY_2") || "";
+let chave2Ate = 0;
+const chaveGemini = () => (GEMINI_KEY_2 && Date.now() < chave2Ate ? GEMINI_KEY_2 : GEMINI_KEY);
+function trocarChaveSeCota(status: number, corpo: string): boolean {
+  if (status === 429 && /quota/i.test(corpo) && GEMINI_KEY_2 && Date.now() >= chave2Ate) { chave2Ate = Date.now() + 6 * 3600_000; console.warn("[ia] cota da 1ª chave do Gemini esgotada, usando a 2ª"); return true; }
+  return false;
+}
 const MODELO = Deno.env.get("GEMINI_MODELO") || "gemini-3.5-flash-lite";
 const ESPERA_MS = 12_000; // junta mensagens seguidas da cliente numa sugestão só
 const CHAVE = "sugestoes_ia";
@@ -124,11 +132,12 @@ async function groqUmaVez(prompt: string, comoJson: boolean): Promise<string> {
 async function geminiPartes(partes: unknown[]): Promise<string> {
   for (let tentativa = 0; ; tentativa++) {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODELO}:generateContent`, {
-      method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY },
+      method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": chaveGemini() },
       body: JSON.stringify({ contents: [{ role: "user", parts: partes }], generationConfig: { temperature: 0, maxOutputTokens: 2000 } }),
     });
     const j = await res.json().catch(() => ({}));
     if (res.ok) return (j?.candidates?.[0]?.content?.parts || []).map((p: any) => p?.text || "").join("").trim();
+    if (trocarChaveSeCota(res.status, JSON.stringify(j))) continue;
     if (tentativa >= 2 || ![429, 500, 503].includes(res.status)) throw new Error(`Gemini ${res.status}: ${JSON.stringify(j).slice(0, 200)}`);
     await new Promise((r) => setTimeout(r, tentativa === 0 ? 4000 : 10000));
   }
@@ -137,14 +146,17 @@ async function geminiPartes(partes: unknown[]): Promise<string> {
 async function geminiUmaVez(prompt: string, comoJson: boolean): Promise<string> {
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODELO}:generateContent`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY },
+    headers: { "Content-Type": "application/json", "x-goog-api-key": chaveGemini() },
     body: JSON.stringify({
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       generationConfig: { temperature: 0.4, maxOutputTokens: 1000, ...(comoJson ? { responseMimeType: "application/json" } : {}) },
     }),
   });
   const j = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`Gemini ${res.status}: ${JSON.stringify(j).slice(0, 200)}`);
+  if (!res.ok) {
+    if (trocarChaveSeCota(res.status, JSON.stringify(j))) return await geminiUmaVez(prompt, comoJson);
+    throw new Error(`Gemini ${res.status}: ${JSON.stringify(j).slice(0, 200)}`);
+  }
   return (j?.candidates?.[0]?.content?.parts || []).map((p: any) => p?.text || "").join("").trim();
 }
 
