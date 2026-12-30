@@ -688,6 +688,65 @@ Resposta da atendente: ${respostaHumana}`, true));
   return { fechadas, aprendidas };
 }
 
+// Leitura do histórico: lê conversas inteiras (as importadas e as novas) e tira só regras da loja que a base ainda não tem.
+// Tudo entra como "pendente" para o Rafael confirmar. Cada conversa é lida uma vez (e relida se tiver muita coisa nova).
+export async function aprenderDoHistorico(db: SupabaseClient, porRodada = 6) {
+  if (!GEMINI_KEY) return { ignorado: "sem Gemini" };
+  const { data: ctl } = await db.from("atendimento_integracoes_tokens").select("valor").eq("chave", "kb_historico").maybeSingle();
+  if (Date.now() - Number((ctl?.valor as any)?.em || 0) < 50_000) return { ignorado: "lido há pouco" };
+  await db.from("atendimento_integracoes_tokens").upsert({ chave: "kb_historico", valor: { em: Date.now() }, atualizado_em: new Date().toISOString() });
+
+  const { data: convs } = await db.from("atendimento_conversas").select("id").is("kb_lida_em", null).neq("grupo", true)
+    .order("ultima_mensagem_em", { ascending: false, nullsFirst: false }).limit(porRodada);
+  if (!convs?.length) return { lidas: 0, aprendidas: 0, fim: true };
+  const { data: base } = await db.from("atendimento_conhecimento").select("assunto, pergunta").neq("status", "rejeitada").limit(500);
+  const jaSabe = (base || []).map((k: any) => `- ${String(k.assunto || "").replace(/^(Aprendido da equipe|Aprendido das conversas|Aprovada no grupo): /, "")}: ${String(k.pergunta || "").slice(0, 80)}`);
+  let lidas = 0, aprendidas = 0;
+  for (const c of convs) {
+    const { data: msgs } = await db.from("atendimento_mensagens").select("direcao, texto, transcricao, tipo, nota_interna")
+      .eq("conversa_id", c.id).eq("nota_interna", false).in("direcao", ["cliente", "atendente"])
+      .order("enviada_em", { ascending: false }).limit(160);
+    const linhas = (msgs || []).reverse().map((m: any) => {
+      const t = String(m.transcricao && m.transcricao !== "[indisponível]" ? m.transcricao : m.texto || "").replace(/\s+/g, " ").trim();
+      if (!t || /Em breve você será atendida/i.test(t)) return "";
+      return `${m.direcao === "cliente" ? "Cliente" : "Loja"}: ${t.slice(0, 400)}`;
+    }).filter(Boolean);
+    const temLoja = linhas.some((l: string) => l.startsWith("Loja:"));
+    if (linhas.length >= 4 && temLoja) {
+      try {
+        const out = JSON.parse(await gemini(`Você monta a base de conhecimento do atendimento da loja Mania de Mulher (semijoias e moda).
+Leia a conversa abaixo entre uma cliente e a loja e tire no máximo 3 REGRAS ou POLÍTICAS DA LOJA que a equipe usou e que servem para responder outras clientes (ex.: como funciona troca, conserto, frete, formas de pagamento, retirada, promoções, tipos de produto que a loja trabalha ou não, cuidados com as peças).
+NÃO tire nada quando:
+- o assunto já está na base abaixo (mesmo com outras palavras);
+- for preço, estoque, cor, tamanho ou detalhe de UMA peça específica;
+- for promessa de data de postagem ou entrega;
+- for horário de atendimento, prazo de estorno ou valores de atacado (já definidos);
+- for só o caso daquela cliente (dados dela, número de pedido, combinar horário, conversa pessoal, mensagem automática).
+Escreva a resposta modelo no tom carinhoso da loja (pode chamar de amiga), sem dados pessoais, sem inventar nada que a loja não disse e sem usar a palavra brinde.
+Responda só JSON: {"regras": [{"assunto": "até 6 palavras", "pergunta": "pergunta típica de cliente", "resposta": "resposta modelo"}]} — lista vazia se não houver nada novo.
+
+O QUE A BASE JÁ SABE:
+${jaSabe.join("\n").slice(0, 14000)}
+
+CONVERSA:
+${linhas.join("\n").slice(-12000)}`, true));
+        for (const r of (Array.isArray(out?.regras) ? out.regras : []).slice(0, 3)) {
+          if (!r?.pergunta || !r?.resposta) continue;
+          const { data: k } = await db.from("atendimento_conhecimento").insert({
+            assunto: `Aprendido das conversas: ${String(r.assunto || "").slice(0, 60)}`, pergunta: String(r.pergunta).slice(0, 500),
+            resposta: String(r.resposta).slice(0, 1500), exemplos_mensagem_ids: [], vezes_encontrada: 1,
+            status: "pendente", modo: "sugerir", atualizado_em: new Date().toISOString(),
+          }).select("id").single();
+          if (k?.id) { aprendidas++; jaSabe.push(`- ${String(r.assunto || "")}: ${String(r.pergunta).slice(0, 80)}`); }
+        }
+      } catch (e) { console.warn("[historico]", c.id, e instanceof Error ? e.message : e); continue; }
+    }
+    await db.from("atendimento_conversas").update({ kb_lida_em: new Date().toISOString() }).eq("id", c.id);
+    lidas++;
+  }
+  return { lidas, aprendidas };
+}
+
 // Varredura: conversas em que a cliente escreveu há mais de 20 s e menos de 15 min e ainda não têm sugestão.
 // Garante a sugestão mesmo quando a tarefa em segundo plano do webhook é interrompida.
 export async function varrerPendentes(db: SupabaseClient) {

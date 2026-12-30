@@ -3,7 +3,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import { processarEvento } from "../_shared/whatsapp-processar.ts";
 import { processarHistorico } from "../_shared/whatsapp-historico.ts";
-import { aprenderComEquipe, lerAprovacoes, sugerirResposta, varrerPendentes } from "../_shared/sugestao-ia.ts";
+import { aprenderComEquipe, aprenderDoHistorico, lerAprovacoes, sugerirResposta, varrerPendentes } from "../_shared/sugestao-ia.ts";
 
 const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 const resposta = (body: unknown = { ok: true }) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
@@ -12,6 +12,7 @@ Deno.serve(async (req) => {
   try {
     // Agendamento do banco: só roda o aprendizado com a equipe (tem trava interna de 2 min, não grava nada além da base)
     if (new URL(req.url).searchParams.get("acao") === "aprender") return resposta(await aprenderComEquipe(db));
+    if (new URL(req.url).searchParams.get("acao") === "historico") return resposta(await aprenderDoHistorico(db));
     const p = await req.json().catch(() => ({}));
     const token = p?.token || p?.instance?.token || req.headers.get("token");
     if (!token) return resposta({ ignorado: "sem token" });
