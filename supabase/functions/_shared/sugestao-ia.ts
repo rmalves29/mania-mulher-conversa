@@ -185,7 +185,7 @@ function montarPrompt(conhecimento: any[], rapidas: any[], historico: any[], nom
   return `Você é atendente da Mania de Mulher (acessórios e semijoias banhadas, fábrica em Belo Horizonte).
 Escreva UMA sugestão de resposta para a atendente enviar à cliente ${nome || ""}, em português do Brasil, tom simpático e direto (como no WhatsApp, pode chamar de "amiga"), no máximo 4 frases.
 ${agoraNaLoja()}
-Leve o dia e a hora em conta: se a cliente perguntar se posta/entrega/retira hoje e a loja estiver fechada ou já passou das 16h, diga com clareza que hoje não tem (ex.: "hoje é sábado e não trabalhamos") e quando será (próximo dia útil). Fora do horário, avise que a equipe responde no próximo dia útil.
+Leve o dia e a hora em conta: se a cliente perguntar se posta/entrega/retira hoje e a loja estiver fechada ou já passou das 16h, diga com clareza que hoje não tem (ex.: "hoje é sábado e não trabalhamos") e quando será (próximo dia útil). Fora do horário (noite, fim de semana, feriado), RESPONDA NORMALMENTE tudo o que dá para resolver com a BASE e os DADOS CONSULTADOS: status do pedido, código de rastreio de pedido já enviado, dúvidas da base, como comprar pelo site etc. NÃO comece dizendo que a loja está fechada nesses casos. Só avise que hoje não tem atendimento e que a equipe responde no próximo dia útil quando o caso PRECISA da equipe: retirada na fábrica/showroom, algo que você não consegue consultar (pedido não encontrado, peça específica que não está na base, estoque/encomenda), negociação ou encaminhamento.
 
 Regras:
 - Use só informações da BASE abaixo. Não invente preço, prazo, estoque ou status de pedido.
