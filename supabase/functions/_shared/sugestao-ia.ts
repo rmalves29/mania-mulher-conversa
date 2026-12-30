@@ -8,6 +8,7 @@ import { baixarMidia, BUCKET } from "./whatsapp-midia.ts";
 import { consultarCliente } from "./consultas-cliente.ts";
 import { avaliarAutomatico } from "./resposta-automatica.ts";
 import type { Decisao } from "./regras-automaticas.ts";
+import { faqAutomatica } from "./faq-automatica.ts";
 
 const UAZ_URL = (Deno.env.get("UAZAPI_URL") || "").replace(/\/+$/, "");
 const UAZ_ADMIN = Deno.env.get("UAZAPI_ADMIN_TOKEN") || "";
@@ -334,6 +335,36 @@ async function gerarEEnviar(db: SupabaseClient, cfg: any, conversaId: string, hi
   const contato: any = (conv as any)?.contato || {};
   const conexao: any = (conv as any)?.conexao || {};
   const nome = contato.nome || contato.instagram_usuario || contato.telefone || "Cliente";
+
+  // Perguntas simples (atacado, horário, cashback, showroom, sábado, alergia, pagamento): envia o texto aprovado da base,
+  // sem IA, quando a cliente perguntou só disso. Desliga com "faq_automatico": false na configuração "sugestoes_ia".
+  if (cfg.faq_automatico !== false && conexao.canal === "whatsapp") {
+    try {
+      const daCliente: string[] = [];
+      for (let i = hist.length - 1; i >= 0 && hist[i].direcao === "cliente"; i--) {
+        if (hist[i].tipo !== "texto" && !hist[i].transcricao) { daCliente.length = 0; break; } // mídia: deixa para a equipe
+        if (hist[i].texto) daCliente.unshift(String(hist[i].texto).replace(/^🎤 \(áudio\) /, ""));
+      }
+      const faq = daCliente.length ? faqAutomatica(daCliente.join(" / ")) : null;
+      if (faq) {
+        const { data: k } = await db.from("atendimento_conhecimento").select("resposta").eq("assunto", faq.base).eq("status", "aprovada").limit(1).maybeSingle();
+        if (k?.resposta) {
+          const ult = hist[hist.length - 1];
+          const d: Decisao = faq.encaminhar
+            ? { acao: "encaminhar", regra: `faq_${faq.assunto}`, texto: String(k.resposta), motivo: faq.encaminhar.motivo, nota: faq.encaminhar.nota }
+            : { acao: "responder", regra: `faq_${faq.assunto}`, texto: String(k.resposta), motivo: "", nota: "" };
+          await aplicarAutomatica(db, conversaId, d, ult.enviada_em, reg.id, daCliente.join(" / ").slice(0, 1200));
+          console.log("[faq]", conversaId, faq.assunto);
+          try {
+            const token = await tokenDoNumero(cfg.numero);
+            const grupo = await garantirGrupo(db, cfg, token);
+            await uaz("/send/text", { token, body: { number: grupo, text: `🤖 *Respondida automaticamente* (${faq.base}) · ${nome}\n*Cliente:* ${daCliente.join(" / ").slice(0, 300)}${faq.encaminhar ? `\n⚠️ Encaminhada para atendente: ${faq.encaminhar.motivo}` : ""}` } });
+          } catch (e) { console.warn("[faq] aviso no grupo", e instanceof Error ? e.message : e); }
+          return { automatica: true, faq: faq.assunto };
+        }
+      }
+    } catch (e) { console.warn("[faq] não aplicada, segue normal:", e instanceof Error ? e.message : e); }
+  }
 
   // Regras aprovadas de resposta automática (pedido/rastreio e troca). Se nenhuma se aplica, segue para o grupo.
   if (cfg.automatico === true && conexao.canal === "whatsapp") {
