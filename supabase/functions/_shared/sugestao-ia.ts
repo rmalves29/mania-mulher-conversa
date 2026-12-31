@@ -139,7 +139,7 @@ async function groqUmaVez(prompt: string, comoJson: boolean): Promise<string> {
     }),
   });
   const j = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`Groq ${res.status}: ${JSON.stringify(j).slice(0, 200)}`);
+  if (!res.ok) throw new Error(`Groq ${res.status}: ${JSON.stringify(j).slice(0, 500)}`);
   return String(j?.choices?.[0]?.message?.content || "").trim();
 }
 
