@@ -89,7 +89,8 @@ async function configuracao(db: SupabaseClient) {
 
 // Reserva: quando a cota do Gemini acaba, as chamadas de texto vão para a Groq (precisa do segredo GROQ_API_KEY).
 const GROQ_KEY = Deno.env.get("GROQ_API_KEY") || "";
-const GROQ_MODELO = Deno.env.get("GROQ_MODELO") || "llama-3.3-70b-versatile";
+// llama-3.3-70b-versatile foi desligado pela Groq em 16/08/2026; o substituto indicado é o gpt-oss-120b.
+const GROQ_MODELO = Deno.env.get("GROQ_MODELO") || "openai/gpt-oss-120b";
 let geminiEsgotadoAte = 0; // depois de um "quota exceeded", evita bater no Gemini por 30 min (por instância)
 
 let groqEsgotadoAte = 0;
@@ -129,7 +130,9 @@ async function groqUmaVez(prompt: string, comoJson: boolean): Promise<string> {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${GROQ_KEY}` },
     body: JSON.stringify({
-      model: GROQ_MODELO, temperature: 0.4, max_tokens: 1000,
+      model: GROQ_MODELO, temperature: 0.4, max_completion_tokens: 3000,
+      // gpt-oss pensa antes de responder: pouco raciocínio e sem devolver o raciocínio no texto.
+      ...(/gpt-oss/.test(GROQ_MODELO) ? { reasoning_effort: "low", include_reasoning: false } : {}),
       messages: [{ role: "user", content: comoJson ? `${prompt}\n\nResponda apenas com um objeto JSON válido.` : prompt }],
       ...(comoJson ? { response_format: { type: "json_object" } } : {}),
     }),
