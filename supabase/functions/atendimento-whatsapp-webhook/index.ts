@@ -12,7 +12,11 @@ Deno.serve(async (req) => {
   try {
     // Agendamento do banco: só roda o aprendizado com a equipe (tem trava interna de 2 min, não grava nada além da base)
     if (new URL(req.url).searchParams.get("acao") === "aprender") return resposta(await aprenderComEquipe(db));
-    if (new URL(req.url).searchParams.get("acao") === "historico") return resposta(await aprenderDoHistorico(db));
+    if (new URL(req.url).searchParams.get("acao") === "historico") {
+      // ?n= conversas por rodada (1 a 6): rodadas pequenas e frequentes cabem no limite por minuto da Groq
+      const n = Math.min(6, Math.max(1, Number(new URL(req.url).searchParams.get("n")) || 6));
+      return resposta(await aprenderDoHistorico(db, n));
+    }
     const p = await req.json().catch(() => ({}));
     const token = p?.token || p?.instance?.token || req.headers.get("token");
     if (!token) return resposta({ ignorado: "sem token" });

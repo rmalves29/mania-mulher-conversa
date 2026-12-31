@@ -101,8 +101,9 @@ async function gemini(prompt: string, comoJson = false): Promise<string> {
     try { return await groqUmaVez(prompt, comoJson); }
     catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      if (/Groq 429/.test(msg)) groqEsgotadoAte = Date.now() + 10 * 60_000;
-      console.warn("[ia] Groq falhou, usando o Gemini:", msg.slice(0, 160));
+      // Limite por minuto (TPM/RPM): pausa 1 min; limite do dia (TPD/RPD): pausa 10 min
+      if (/Groq 429/.test(msg)) groqEsgotadoAte = Date.now() + (/per day|TPD|RPD/i.test(msg) ? 10 : 1) * 60_000;
+      console.warn("[ia] Groq falhou, usando o Gemini:", msg.slice(0, 400));
     }
   }
   // Tenta de novo quando o Gemini está sobrecarregado (503) ou no limite por minuto (429)
